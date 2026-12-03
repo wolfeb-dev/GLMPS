@@ -175,7 +175,7 @@ export function closeNotice({ kernelOwned }) {
   };
 }
 
-export function trayMenuModel(statusViewResult, { slackVisible, closeToTray, launchAtLogin, canLaunchAtLogin, kernelOwned = false }) {
+export function trayMenuModel(statusViewResult, { slackVisible, closeToTray, launchAtLogin, canLaunchAtLogin, serverMode = false, canToggleServerMode = true, kernelOwned = false }) {
   return [
     { id: 'status', label: statusViewResult.menuStatus, enabled: false },
     { type: 'separator' },
@@ -187,6 +187,7 @@ export function trayMenuModel(statusViewResult, { slackVisible, closeToTray, lau
     { id: 'toggle-slack', label: `Show Slack pane (${SHORTCUT_LABELS['toggle-slack']})`, type: 'checkbox', checked: slackVisible },
     { id: 'toggle-close-to-tray', label: 'Close button hides to tray', type: 'checkbox', checked: closeToTray },
     { id: 'toggle-launch-at-login', label: 'Run at startup', type: 'checkbox', checked: launchAtLogin, enabled: canLaunchAtLogin },
+    { id: 'toggle-server-mode', label: 'Server mode (LAN access)', type: 'checkbox', checked: serverMode, enabled: canToggleServerMode },
     { type: 'separator' },
     ...(kernelOwned ? [{ id: 'kernel-owned', label: 'Kernel runs in this app: stops on Quit or sign-out', enabled: false }] : []),
     { id: 'quit', label: kernelOwned ? 'Quit (stops the kernel)' : 'Quit shell (kernel keeps running)' },

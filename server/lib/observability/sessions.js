@@ -179,6 +179,55 @@ export function discoverClaudeSessions({ activeSessionsFile, projectsDir, claude
   return [...out.values()];
 }
 
+// A Claude transcript's last real activity (card glmps-2-0-250). Claude Code
+// appends untimestamped records (custom-title, mode, last-prompt, cost-state)
+// to transcripts long after the session ended, so the raw mtime revived ended
+// sessions as live. A write counts as activity only when the bytes it added
+// hold a timestamped record; a file met for the first time while hot takes its
+// newest timestamp. Cold files are never read. The scan is a raw-text match,
+// so a record split across two reads still counts, and an escaped
+// "timestamp" inside a title does not.
+const TS_RE = /(?:^|[^\\])"timestamp":"([^"\\]+)"/g;
+export function createTranscriptActivity({ fsImpl = fs, now = Date.now, hotMs = 15 * 60_000, tailBytes = 64 * 1024 } = {}) {
+  const cache = new Map(); // file -> { mtimeMs, size, activity }
+  const read = (file, from, to) => {
+    const len = Math.max(0, to - from);
+    if (!len) return '';
+    const buf = Buffer.alloc(len);
+    const fd = fsImpl.openSync(file, 'r');
+    try { return buf.toString('utf8', 0, fsImpl.readSync(fd, buf, 0, len, from)); } finally { fsImpl.closeSync(fd); }
+  };
+  const newestTs = (text) => {
+    let best = 0;
+    for (const m of text.matchAll(TS_RE)) { const v = Date.parse(m[1]); if (Number.isFinite(v) && v > best) best = v; }
+    return best;
+  };
+  return function activityOf(file, st) {
+    if (!st) { try { st = fsImpl.statSync(file); } catch { return 0; } }
+    const hit = cache.get(file);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.activity;
+    let activity = st.mtimeMs;
+    if (now() - st.mtimeMs <= hotMs) {
+      try {
+        if (hit && st.size > hit.size) {
+          // Start at the line the last read ended in, so a record split
+          // across reads is seen whole and an earlier one is not.
+          const back = Math.max(0, hit.size - 4096, st.size - tailBytes);
+          const text = read(file, back, st.size);
+          const cut = hit.size - back;
+          const added = cut > 0 ? text.slice(text.lastIndexOf('\n', cut - 1) + 1) : text;
+          if (!newestTs(added)) activity = hit.activity;
+        } else {
+          const ts = newestTs(read(file, Math.max(0, st.size - tailBytes), st.size));
+          if (ts) activity = Math.min(st.mtimeMs, ts);
+        }
+      } catch { activity = st.mtimeMs; }
+    }
+    cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, activity });
+    return activity;
+  };
+}
+
 // The poll's discovery (glmps-198). The full scan above stats every transcript
 // on every 1 s tick (~2,500 sync calls on this machine), which on a saturated
 // disk stalled the event loop 23.9 s. This keeps the last scan and per call
@@ -186,9 +235,9 @@ export function discoverClaudeSessions({ activeSessionsFile, projectsDir, claude
 // live session, are the home of a live session not yet located, or fall in a
 // rotating 1/cycleTicks slice, so a cold dir is rescanned at least once a
 // cycle. Same arguments and result as discoverClaudeSessions.
-export function createClaudeDiscovery({ fsImpl = fs, now = Date.now, cycleTicks = 30, hotMs = 15 * 60_000 } = {}) {
+export function createClaudeDiscovery({ fsImpl = fs, now = Date.now, cycleTicks = 30, hotMs = 15 * 60_000, activity = createTranscriptActivity({ fsImpl, now, hotMs }) } = {}) {
   let root = null;
-  let dirs = new Map(); // dir name -> Map<id, { full, mtimeMs }>
+  let dirs = new Map(); // dir name -> Map<id, { full, mtimeMs, activeMs }>
   let cursor = 0;
   function scan(name) {
     const dir = path.join(root, name);
@@ -198,9 +247,9 @@ export function createClaudeDiscovery({ fsImpl = fs, now = Date.now, cycleTicks 
     for (const f of entries) {
       if (!f.isFile() || !f.name.endsWith('.jsonl')) continue; // root files only
       const full = path.join(dir, f.name);
-      let mtimeMs = 0;
-      try { mtimeMs = fsImpl.statSync(full).mtimeMs; } catch {}
-      files.set(f.name.slice(0, -'.jsonl'.length), { full, mtimeMs });
+      let mtimeMs = 0; let activeMs = 0;
+      try { const st = fsImpl.statSync(full); mtimeMs = st.mtimeMs; activeMs = activity(full, st); } catch {}
+      files.set(f.name.slice(0, -'.jsonl'.length), { full, mtimeMs, activeMs });
     }
     dirs.set(name, files);
   }
@@ -235,7 +284,7 @@ export function createClaudeDiscovery({ fsImpl = fs, now = Date.now, cycleTicks 
     for (const name of names) {
       for (const [id, f] of dirs.get(name) ?? []) {
         out.set(id, {
-          id, tool: 'claude-code', transcriptPath: f.full, mtimeMs: f.mtimeMs,
+          id, tool: 'claude-code', transcriptPath: f.full, mtimeMs: f.activeMs,
           cwd: live.get(id)?.cwd ?? null, live: live.has(id),
         });
       }

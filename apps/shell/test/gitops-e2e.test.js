@@ -153,6 +153,8 @@ test('AC-1: the merging stage runs gh through the real runner, pinned to the tes
 // its fixed sequence in the checkout, with its worktree under merge-queue/.
 test('after the merge, the release action runs through the real runner instead of being refused', async () => {
   await withStack(async ({ srv, spawned, card, addCard, filed, checkout, wts }) => {
+    // The kernel asks for a release only in GLMPS's own repo (card glmps-2-0-251).
+    fs.writeFileSync(path.join(checkout, 'package.json'), JSON.stringify({ name: 'glmps', version: '2.0.0' }));
     const id = await addCard();
     filed(id, ['testing', 'merging'], { tests: { status: 'pass', headSha: H1, mergedBaseSha: 'b'.repeat(40), tail: 'green' } });
     await srv.mergeQueueTick();
@@ -166,6 +168,20 @@ test('after the merge, the release action runs through the real runner instead o
     // The fake git checks nothing out, so the release finds no package.json and skips: no push, no devlog line.
     assert.ok(!after.some((s) => s.args[0] === 'push'));
     assert.ok(!card(id).devLog.some((d) => /release failed|refused by shell/.test(d.text)));
+  });
+});
+
+// Card glmps-2-0-251: a repo that publishes no releases never asks the shell,
+// so a desktop app too old to know the release kind cannot fail its merges.
+test('after a merge in a repo that does not publish releases, no release op reaches the shell', async () => {
+  await withStack(async ({ srv, spawned, card, addCard, filed }) => {
+    const id = await addCard();
+    filed(id, ['testing', 'merging'], { tests: { status: 'pass', headSha: H1, mergedBaseSha: 'b'.repeat(40), tail: 'green' } });
+    await srv.mergeQueueTick();
+    assert.equal(card(id).mergeRequest.stage, 'merged');
+    const after = spawned.slice(spawned.findIndex((s) => s.file === 'gh' && s.args[1] === 'merge') + 1);
+    assert.ok(!after.some((s) => s.args.join(' ') === 'fetch -q --tags origin'), after.map((s) => s.args.join(' ')).join(', '));
+    assert.ok(!card(id).devLog.some((d) => /release/.test(d.text)));
   });
 });
 

@@ -27,6 +27,7 @@ import { shouldReconcileLoginItem } from './lib/login-item.js';
 import { createLocalSession, installLocalSession } from './lib/local-session.js';
 import { createShellWindow, installPermissionPolicy, registerLocalScheme, ASSETS_DIR, PARTITIONS } from './shell-window.js';
 import { createTray } from './tray.js';
+import { canToggleServerMode, createServerModeToggle, readServerMode, staleHostNotice } from './lib/server-mode.js';
 import { createSmokeProbe } from './smoke-probe.js';
 import { shouldOpenSetup } from './lib/first-run.js';
 import { createSetupWindow } from './setup-window.js';
@@ -144,9 +145,21 @@ if (refusedSwitch) {
     log('info', 'shell started', { pid: process.pid, version: app.getVersion() });
     let toldAboutTray = false;
     const canLaunchAtLogin = app.isPackaged && process.platform === 'win32';
+    const kernelConfigPath = checkout
+      ? path.join(checkout.kernelDir, 'config.json')
+      : (kernelDir ? path.join(userData, 'kernel', 'config.json') : null);
     const toggles = () => {
       const s = writer.current();
-      return { slackVisible: s.slackVisible, closeToTray: s.closeToTray, launchAtLogin: s.launchAtLogin, canLaunchAtLogin, kernelOwned: kernelOwned() };
+      const sm = kernelConfigPath ? readServerMode({ configPath: kernelConfigPath }) : { enabled: false };
+      return {
+        slackVisible: s.slackVisible,
+        closeToTray: s.closeToTray,
+        launchAtLogin: s.launchAtLogin,
+        canLaunchAtLogin,
+        serverMode: sm.enabled,
+        canToggleServerMode: canToggleServerMode({ configPath: kernelConfigPath, kernelIsLoopback: kernel.isLoopback }),
+        kernelOwned: kernelOwned(),
+      };
     };
     const updateStatus = (snap) => {
       const v = statusView(snap, { now: Date.now() });
@@ -287,6 +300,12 @@ if (refusedSwitch) {
         'toggle-slack': () => { shellWin.runShortcut('toggle-slack'); tray.refresh(); },
         'toggle-close-to-tray': (item) => { writer.update({ closeToTray: item.checked }); tray.refresh(); },
         'toggle-launch-at-login': (item) => setLaunchAtLogin(item.checked),
+        'toggle-server-mode': createServerModeToggle({
+          // The env the in-app kernel is launched with; it only counts while the shell owns the kernel.
+          configPath: kernelConfigPath, stateDir: kernelStateDir, env: { ...process.env, ...(checkout?.extraEnv ?? {}) }, kernelOwned,
+          interfaces: () => os.networkInterfaces(),
+          restartKernel, retryNow: () => supervisor.retryNow(), notify, refresh: () => tray.refresh(),
+        }),
         quit: () => { noteExit('tray Quit'); quitting = true; app.quit(); },
       },
     });
@@ -337,6 +356,8 @@ if (refusedSwitch) {
     });
     if (START_HIDDEN) shellWin.prepareHidden(); else shellWin.showWindow();
     if (shouldOpenSetup({ settings: writer.current(), smoke: Boolean(smoke) }) && !START_HIDDEN) setupWin.open();
+    const staleHost = kernelConfigPath ? staleHostNotice(readServerMode({ configPath: kernelConfigPath })) : null;
+    if (staleHost) notify(staleHost.title, staleHost.body);
     supervisor.start();
     if (smoke) smoke.run({ shellWin, kernel, writer }).then(() => { noteExit('smoke probe finished'); app.exit(smoke.exitCode()); });
   }).catch((e) => {

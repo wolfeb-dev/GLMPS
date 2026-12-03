@@ -28,12 +28,16 @@ export const STATE_SUBDIRS = Object.freeze({
 // location and keeps the same name from this point forward"); a move would
 // leave a task pointing at a missing file, so every tool asks here.
 export const OPS_SCRIPTS = Object.freeze(['deploy-glmps2', 'restart-glmps2', 'rebuild-app']);
+// Card glmps-2-0-252: pinned the same way, but kept out of OPS_SCRIPTS, which the
+// finished 2026-11-05 layout cutover installs and checks.
+export const PUBLIC_OPS_SCRIPTS = Object.freeze(['prepare-public', 'publish-public']);
+const ALL_OPS = [...OPS_SCRIPTS, ...PUBLIC_OPS_SCRIPTS];
 export function opsScriptPath(stateDir, name) {
-  if (!OPS_SCRIPTS.includes(name)) throw new Error(`unknown ops script: ${name}`);
+  if (!ALL_OPS.includes(name)) throw new Error(`unknown ops script: ${name}`);
   return path.join(stateDir, STATE_SUBDIRS.ops, `${name}.cmd`);
 }
 export function opsTaskName(name) {
-  if (!OPS_SCRIPTS.includes(name)) throw new Error(`unknown ops script: ${name}`);
+  if (!ALL_OPS.includes(name)) throw new Error(`unknown ops script: ${name}`);
   return `\\GLMPS\\${name}`;
 }
 

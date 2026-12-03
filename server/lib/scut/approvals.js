@@ -7,7 +7,7 @@
 //
 // State is a fold over an append-only log, so a restart mid-run (deploy-glmps2
 // restarts this very server) loses nothing: resume() picks the run back up.
-import { win32, posix } from 'node:path';
+import { win32, posix, join } from 'node:path';
 import { REPO_ROOT, schtasksExe } from '../paths.js';
 import { stateFile, appendLedger, readLedgerText, opsTaskName } from '../state-dir.js';
 import { formatTime } from '../../../web/shared/time-format.js';
@@ -33,7 +33,18 @@ export const REFUSAL_TEXT = {
   'no-room': 'the ticket has no Slack thread to ask in',
   'already-pending': 'this thread already has a pending request',
   'post-failed': 'the request could not be posted to Slack',
+  'bad-bind': 'the request names no valid version and commit to approve',
 };
+
+// A request may be bound to one release (card glmps-2-0-253), so the action can
+// check that what it runs on is what the operator was shown.
+function bindFields(bind) {
+  if (bind == null) return {};
+  const version = String(bind.version ?? '');
+  const sha = String(bind.sha ?? '');
+  if (!/^\d+\.\d+\.\d+$/.test(version) || !/^[0-9a-f]{40}$/i.test(sha)) return null;
+  return { version, sha };
+}
 
 // Shipped registry. config.json `approvals.actions` merges over it per action,
 // so the setup script can add only `logFile` without restating the rest.
@@ -85,6 +96,31 @@ export const DEFAULT_ACTIONS = {
     healthUrl: 'http://127.0.0.1:8123/healthz',
     agentMayRun: true,
   },
+  // Card glmps-2-0-252: the public mirror at each minor release. Both run under
+  // the operator's login (git and gh credentials); neither is open to agents.
+  // prepare pushes nothing and is started by the kernel; publish starts only
+  // from the operator's phrase, and its script also checks that approval.
+  'prepare-public': {
+    description: 'build the scrubbed public export at the pending minor release and run its checks (pushes nothing)',
+    file: schtasksExe(),
+    args: ['/Run', '/TN', opsTaskName('prepare-public')],
+    scheduledTask: opsTaskName('prepare-public'),
+    cooldownMinutes: 0,
+    timeoutMinutes: 45,
+    resultFile: 'public-release/prepare-result.json',
+    agentMayRun: false,
+  },
+  'publish-public': {
+    description: 'push the prepared release to the public repo wolfeb-dev/glmps with the noreply identity and publish its installer',
+    file: schtasksExe(),
+    args: ['/Run', '/TN', opsTaskName('publish-public')],
+    scheduledTask: opsTaskName('publish-public'),
+    cooldownMinutes: 0,
+    timeoutMinutes: 75,
+    requestTtlMinutes: 24 * 60,
+    resultFile: 'public-release/publish-result.json',
+    agentMayRun: false,
+  },
 };
 
 /** cfg.approvals -> { phrase, registry, errors }. The phrase comes only from here. */
@@ -93,6 +129,11 @@ export function approvalsConfig(raw = {}) {
   for (const [name, def] of Object.entries(raw?.actions || {})) merged[name] = { ...(DEFAULT_ACTIONS[name] || {}), ...(def || {}) };
   const { registry, errors } = normalizeRegistry(merged);
   return { phrase: typeof raw?.phrase === 'string' ? raw.phrase : null, registry, errors };
+}
+
+function relativeFile(f) {
+  if (typeof f !== 'string' || !f || win32.isAbsolute(f) || posix.isAbsolute(f)) return null;
+  return f.split(/[\\/]/).includes('..') ? null : f;
 }
 
 /** Keep only well-formed actions: a fixed absolute executable and string args. */
@@ -117,6 +158,9 @@ export function normalizeRegistry(actions = {}) {
       repoDir: typeof def.repoDir === 'string' && def.repoDir ? def.repoDir : null,
       composite: typeof def.composite === 'string' && def.composite ? def.composite : null,
       restartOnlyIfHeadMoved: def.restartOnlyIfHeadMoved === true,
+      requestTtlMs: Number(def.requestTtlMinutes) > 0 ? Number(def.requestTtlMinutes) * 60_000 : REQUEST_TTL_MS,
+      // Relative to the state dir: the task writes { ok, reason } there for the outcome post.
+      resultFile: relativeFile(def.resultFile),
       agentMayRun: def.agentMayRun === true,
     };
   }
@@ -235,10 +279,17 @@ export function decideApproval({ msg, phrase, allowedUsers = [], registry = {}, 
   return { attempt: true, consume: true, ok: true, request, def };
 }
 
-export function requestText(def, expiresAt) {
-  const until = formatTime(expiresAt, { date: false });
+function ttlLabel(ms) {
+  const min = Math.round(ms / 60_000);
+  return min >= 60 && min % 60 === 0 ? `${min / 60} hour${min === 60 ? '' : 's'}` : `${min} minutes`;
+}
+
+export function requestText(def, expiresAt, { ttlMs = REQUEST_TTL_MS, detail = '' } = {}) {
+  const until = formatTime(expiresAt, { date: ttlMs > 12 * 3_600_000 });
+  const more = String(detail ?? '').trim();
   return `:lock: approval requested: \`${def.name}\` - ${def.description}.\n` +
-    `To run it, reply in this thread with the approval phrase before ${until} (15 minutes). ` +
+    (more ? `${more}\n` : '') +
+    `To run it, reply in this thread with the approval phrase before ${until} (${ttlLabel(ttlMs)}). ` +
     'It runs once; nothing in your reply is executed.';
 }
 
@@ -320,18 +371,23 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
     .then((r) => r ?? {})
     .catch((e) => { reportMiss('approvals-post', `${e?.message ?? e}`); return null; });
   const finished = (ticketId, posted, def, result) => {
-    try { onFinished({ ticketId: ticketId ?? null, posted, ok: !!result.ok, text: outcomeText(def, result) }); }
+    try { onFinished({ ticketId: ticketId ?? null, posted, ok: !!result.ok, text: outcomeText(def, result), action: def.name, result }); }
     catch (e) { reportMiss('approvals-finished', `${e?.message ?? e}`); }
   };
 
-  async function request({ action, ticketId } = {}) {
+  // A ticket's room, or (card glmps-2-0-252) a channel, where the request starts
+  // its own thread. `detail` is posted with the request and never logged; `bind`
+  // ({ version, sha }) is logged on the request entry.
+  async function request({ action, ticketId, channel, detail, bind } = {}) {
     const { phrase, registry } = getConfig();
     const name = String(action ?? '').slice(0, 64);
     const ticket = String(ticketId ?? '').slice(0, 128) || null;
     const refuse = (reason) => { log({ type: 'refused', stage: 'request', reason, action: name, ticketId: ticket }); return { ok: false, reason }; };
     if (!registry[name]) return refuse('unknown-action');
+    const bound = bindFields(bind);
+    if (!bound) return refuse('bad-bind');
     if (!String(phrase ?? '').trim()) return refuse('no-phrase');
-    const room = ticket ? findRoomByTicket(ticket) : null;
+    const room = ticket ? findRoomByTicket(ticket) : (typeof channel === 'string' && channel ? { channel, thread_ts: null } : null);
     if (!room?.channel) return refuse('no-room');
     const entries = readLog(stateDir);
     const t = now();
@@ -339,14 +395,16 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
     const open = latestInThread(foldRequests(entries), { channel: room.channel, thread_ts: room.thread_ts ?? null, channelTicket }, { wholeTicketChannel: true });
     const lock = `${room.channel}:${room.thread_ts ?? ''}`;
     if (asking.has(lock) || (open && requestStatus(open, t) === 'pending')) return refuse('already-pending');
-    const expiresAt = t + REQUEST_TTL_MS;
+    const ttlMs = registry[name].requestTtlMs ?? REQUEST_TTL_MS;
+    const expiresAt = t + ttlMs;
     asking.add(lock);
     let posted;
-    try { posted = await say(room, requestText(registry[name], expiresAt)); } finally { asking.delete(lock); }
+    try { posted = await say(room, requestText(registry[name], expiresAt, { ttlMs, detail })); } finally { asking.delete(lock); }
     if (!posted) return refuse('post-failed');
     const id = `apr-${t.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    log({ type: 'request', id, action: name, ticketId: ticket, channel: room.channel, thread_ts: room.thread_ts ?? posted.ts ?? null, expiresAt });
-    return { ok: true, id, expiresAt };
+    const thread_ts = room.thread_ts ?? posted.ts ?? null;
+    log({ type: 'request', id, action: name, ticketId: ticket, channel: room.channel, thread_ts, expiresAt, ...bound });
+    return { ok: true, id, expiresAt, thread_ts };
   }
 
   // A composite action gets its run id, the steps its ledger already holds
@@ -358,8 +416,9 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
 
   function execute(req, def, { startedTs, resume }) {
     const where = { channel: req.channel, thread_ts: req.thread_ts };
+    const resultFile = def.resultFile ? { resultFile: join(stateDir, def.resultFile) } : {};
     const run = Promise.resolve()
-      .then(() => runAction(def, def.composite ? compositeOpts(req, { startedTs, resume }) : { startedTs, resume }))
+      .then(() => runAction(def, def.composite ? compositeOpts(req, { startedTs, resume }) : { startedTs, resume, ...resultFile }))
       .catch((e) => ({ ok: false, exitCode: null, error: e?.message ?? String(e), health: null }))
       .then(async (result) => {
         log({ type: 'run-finished', id: req.id, action: def.name, ticketId: req.ticketId, result });

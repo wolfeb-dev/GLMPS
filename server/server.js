@@ -39,7 +39,7 @@ import { seedWikiSnapshot, isInstalledBundle, wikiLoopEnabled as wikiLoopDefault
 import { readNewLines } from './lib/tailer.js';
 import { extractClaudeEvents } from './lib/observability/extract-claude.js';
 import { extractAgEvents } from './lib/observability/extract-antigravity.js';
-import { discoverClaudeSessions, createClaudeDiscovery, discoverAgSessions, livenessOf, isInternalSession, createStatusReader, readClaudeSessionRegistry, procStartsSettled } from './lib/observability/sessions.js';
+import { discoverClaudeSessions, createClaudeDiscovery, createTranscriptActivity, discoverAgSessions, livenessOf, isInternalSession, createStatusReader, readClaudeSessionRegistry, procStartsSettled } from './lib/observability/sessions.js';
 import { loadInternal } from './lib/evaluation/internal-sessions.js';
 import { loadAgLabels } from './lib/observability/ag-labels.js';
 import { scanInventoryAsync } from './lib/observability/inventory.js';
@@ -156,6 +156,7 @@ import { makeGuard as makeScutGuard } from './lib/scut/guard.js';
 import { makeApprovals as makeScutApprovals, approvalsConfig as scutApprovalsConfig, readLog as scutApprovalsLog, finishedRunNotes as scutFinishedRunNotes } from './lib/scut/approvals.js';
 import { autoDeployDue, deployActionFor, mergeIsLive } from './lib/orchestration/auto-deploy.js';
 import { createLiveNoticeLoop, createLiveNoticeGit, gitFailureText, LIVE_NOTICE_LOOP } from './lib/orchestration/live-notice-loop.js';
+import { createPublicRelease, PUBLIC_RELEASE_LOOP } from './lib/orchestration/public-release.js';
 import { runApprovalAction as scutRunApprovalAction, checkHealth as scutCheckHealth } from './lib/scut/approval-run.js';
 import { makeRestartAllRunner } from './lib/scut/restart-all.js';
 import { appIsStale, readAppTreeId } from './lib/kernel/app-stamp.js';
@@ -196,6 +197,7 @@ import { splitRelayText as scutSplitRelayText, createRelayQueue as scutCreateRel
 import { collectAttachments as scutCollectAttachments } from './lib/scut/attachments.js';
 import { planProgress, progressCheckIn, formatCheckIn } from './lib/scut/progress.js';
 import { readProgress as scutReadProgress, recordPosted as scutRecordPosted } from './lib/scut/progress-store.js';
+import { formatOperatorPost } from './lib/scut/operator-post.js';
 // a card's intent/spec/plan chain, read by the plan gate hook
 // (hooks/plan-gate.js) over HTTP so the hook itself carries no state-store
 // knowledge beyond one GET.
@@ -1450,6 +1452,27 @@ export async function startServer({
     obligations: obligationStore ? loopObligations(obligationStore) : null,
     log: (m) => console.error('[loops]', m),
   });
+  // Card glmps-2-0-252: each minor release is offered for the public repo. The
+  // kernel only decides and asks; the prepare and publish run as operator-login
+  // tasks through the approvals registry, and only the phrase starts a publish.
+  // Created before the HTTP server listens: its routes read it. Every SCUT seam
+  // is looked up at call time, since SCUT starts later.
+  const scutMissing = { ok: false, reason: 'scut-not-running' };
+  const publicRelease = createPublicRelease({
+    stateDir: P.stateDir,
+    getGreens: () => mainSuiteGreens(),
+    runRegistered: async (o) => (scut?.runRegisteredAction ? scut.runRegisteredAction(o) : scutMissing),
+    requestApproval: async (o) => (scut?.requestApproval ? scut.requestApproval(o) : scutMissing),
+    mainChannel: async () => (scut?.mainChannel ? scut.mainChannel() : null),
+    postMain: async (channel, text) => scut?.postMain?.(channel, text),
+    requestStatus: (id) => scut?.approvalsView?.().requests.find((r) => r.id === id)?.status ?? null,
+    reportMiss,
+  });
+  loopRegistry.registerLoop({
+    ...PUBLIC_RELEASE_LOOP,
+    maker: () => publicRelease.tick(),
+    checker: (result) => publicRelease.check(result),
+  });
   // the nightly autonomous run (scripts/nightly-run.mjs) is driven
   // by an external trigger (a Windows Scheduled Task), never by a setInterval
   // in this process, so it is registered as an external loop: its maker is
@@ -2024,7 +2047,10 @@ export async function startServer({
   const clients = new Set();                               // SSE responses
   const buildId = String(Date.now());                     // per-process id; lets the UI detect a restart and reload
   let sessions = [];                                       // last discovery result
-  const discoverClaudeForPoll = createClaudeDiscovery();
+  // One activity reader for the poll and the session summaries, so both agree
+  // that a title-only write is not activity (card glmps-2-0-250).
+  const transcriptActivity = createTranscriptActivity();
+  const discoverClaudeForPoll = createClaudeDiscovery({ activity: transcriptActivity });
   let inventory = { skills: [], agents: [], memory: [], contextFiles: [] };
   let agAlive = false;
   let liveIdes = [];                                       // IDE target ids with a running process
@@ -2655,7 +2681,7 @@ export async function startServer({
   function ccLive(s, now, knownMtimeMs = 0) {
     if (s.live) return true; // registry ppid alive
     let m = knownMtimeMs > 0 ? knownMtimeMs : 0;
-    if (!m) { try { m = fs.statSync(s.transcriptPath).mtimeMs; } catch {} }
+    if (!m) m = transcriptActivity(s.transcriptPath);
     if (now - m <= ACTIVE_WINDOW) return true;
     const cap = readStatus(s.id)?.capturedAt ?? 0;
     return now - cap <= ACTIVE_WINDOW;
@@ -3208,7 +3234,7 @@ export async function startServer({
 
       let mtimeMs = s.mtimeMs;
       if (s.tool === 'claude-code') {
-        try { mtimeMs = fs.statSync(s.transcriptPath).mtimeMs; } catch {}
+        if (s.transcriptPath) mtimeMs = transcriptActivity(s.transcriptPath) || mtimeMs;
       } else if (s.format === 'log' && s.logPath) {
         try { mtimeMs = fs.statSync(s.logPath).mtimeMs; } catch {}
       } else if (s.format === 'pb' && s.pbPath) {
@@ -9031,6 +9057,24 @@ export async function startServer({
         if (!scut?.parkPoll) return send(503, { error: 'scut not running' });
         return send(200, await scut.parkPoll(String(body.ticket ?? '')));
       }
+      // A local scheduled job posts one message to the operator's roll-up channel.
+      // Loopback trust, same as the park poll, so the post is stamped with its
+      // source and stripped of channel-wide pings. Calls scut.postToOperator directly:
+      // the top-level wrapper resolves silently when SCUT is absent, which would
+      // report "Slack is off" as posted.
+      if (u.pathname === '/api/scut/operator-post' && req.method === 'POST') {
+        const body = JSON.parse((await readBody(req)) || '{}');
+        const text = body.text;
+        if (typeof text !== 'string' || !text.trim()) return send(400, { error: 'text is required' });
+        if (text.length > 4000) return send(400, { error: 'text is too long (max 4000 characters)' });
+        if (!scut?.postToOperator) return send(503, { error: 'Slack is not connected' });
+        try {
+          await scut.postToOperator(formatOperatorPost({ text, source: body.source }), { mention: body.mention === true });
+        } catch (e) {
+          return send(502, { error: e?.message || 'post failed' });
+        }
+        return send(200, { ok: true });
+      }
       // Operator-approved actions: an agent asks, the operator's phrase in the
       // ticket's Slack thread approves. Loopback trust, same as the park poll;
       // only a registered action name is accepted and the body carries no command.
@@ -9038,6 +9082,14 @@ export async function startServer({
         const body = JSON.parse((await readBody(req)) || '{}');
         if (!scut?.requestApproval) return send(503, { error: 'scut not running' });
         const r = await scut.requestApproval({ action: body.action, ticketId: body.ticket });
+        return send(r.ok ? 200 : 409, r);
+      }
+      // Card glmps-2-0-252: where the public release stands, and asking again.
+      // Re-asking posts the prepared request (or restarts a failed prepare); it
+      // never publishes, so any local caller may do it.
+      if (u.pathname === '/api/public-release' && req.method === 'GET') return send(200, publicRelease.view());
+      if (u.pathname === '/api/public-release/reask' && req.method === 'POST') {
+        const r = await publicRelease.reask();
         return send(r.ok ? 200 : 409, r);
       }
       // glmps-2-0-124: an agent starts a registered action whose definition allows
@@ -10100,6 +10152,7 @@ export async function startServer({
     gitopsViaShell, gitopsBroker, shellSeams, mergeTestsRun, mainSuiteLoop, batchReviewLoop,
     checkoutFor, saveMergeRequest, mergeQueueMayRun, maintenanceHold, redFor, haltMergeQueue,
     broadcastBacklog, autoDeployTick, resumeStrandedTick, getScut: () => scut,
+    onReleased: (r) => publicRelease.noteRelease(r),
   });
   // Resolves when the jobs it started finish (the timer ignores that; tests await it).
   const mergeQueueTick = () => mergeQueueDriver.tick();
@@ -12178,6 +12231,7 @@ export async function startServer({
           hasRoom: (id) => !!scutFindRoomByTicket(id, roomOpts)?.channel,
         });
         for (const n of notes) backlogStore.appendDevLogIn(P.stateDir, n.id, { by: 'approvals', text: n.text });
+        void publicRelease.onActionFinished(run);
       },
     });
     registerProducer(() => approvals.alerts());
@@ -13392,6 +13446,9 @@ export async function startServer({
       parkPoll: scutParkPoll,
       requestApproval: approvals.request,
       runRegisteredAction: approvals.runRegistered,
+      // Card glmps-2-0-252: the public-release request and its failures post in the main channel.
+      mainChannel: () => rollupChannel(),
+      postMain: (channel, text) => scutPostAs(web, 'riker', { channel, text }, getTheme()),
       approvalsView: approvals.view,
       approvalMessage: approvals.onMessage,
       approvalsSettled: approvals.settled,

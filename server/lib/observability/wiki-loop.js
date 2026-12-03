@@ -9,7 +9,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn as nodeSpawn, execFile as nodeExecFile } from 'node:child_process';
 import { verifyWikiBuild } from './wiki-verify.js';
-import { buildingAccountNames } from '../governance/private-text-scan.js';
+import { buildingPrivateNames } from '../governance/private-text-scan.js';
+import { load as loadBoard } from '../orchestration/backlog-store.js';
+import { getPaths } from '../paths.js';
 import { wikiPaths, readCurrentWiki, publishWikiBuild, pruneWikiBuilds, buildIdFor, writeJsonAtomic } from './wiki-publish.js';
 import { CeilingError } from '../loops/registry.js';
 import { graphFingerprint } from './graph-fingerprint.js';
@@ -326,7 +328,7 @@ export function wikiLoopDefinition({
   }
 
   async function checker(result) {
-    const v = verifyWikiBuild({ buildDir: result.buildDir, headSha: result.headSha, previous: result.previous, webDir, privateNames: buildingAccountNames(stateDir) });
+    const v = verifyWikiBuild({ buildDir: result.buildDir, headSha: result.headSha, previous: result.previous, webDir, privateNames: buildingPrivateNames({ stateDir, claudeSettingsFile: getPaths(process.env).settingsFile, loadBoard }) });
     // modelErrors travels in-process all the
     // way from the builder's enrichSection catch to here, but used to be
     // discarded unlogged -- the operator only ever saw "sections: structural

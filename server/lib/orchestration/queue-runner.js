@@ -245,6 +245,15 @@ const WAITING_STATE_LINE =
   'remaining step is the final one, add a line "Last step before close: <step>". If the wait outlasts your ' +
   'estimate, post the new estimate and why. A progress count alone ("6/6") is not a status.';
 
+// glmps-2-0-254: handed-over commands kept carrying backslash paths, which the
+// operator's Git Bash reads as escapes. Every card gets this, any model: Gemini
+// and GPT cards never load the global CLAUDE.md that states it too. No example
+// path here: the release scan refuses drive paths in shipped code.
+const OPERATOR_SHELL_LINE =
+  'OPERATOR SHELL: the operator runs any command you hand over by typing `! <command>` into Claude Code, which ' +
+  'runs it in Git Bash on Windows. Bash eats every backslash, so write every path with forward slashes, never ' +
+  'backslashes, and quote any path with a space. Check the command you post against that.';
+
 // D32 G1: only 2.9% of cards carried acceptance criteria when this landed, so
 // gates checked "tests passed", not "did what was meant". Classes where a wrong
 // guess at the goal is expensive get one grilling round (the Matt Pocock
@@ -392,6 +401,7 @@ export function launchHeader({ job = {}, port, route = null, skills = null, park
     lines.push(WAITING_STATE_LINE);
   }
   if (headless) lines.push(HEADLESS_LINE);
+  lines.push(OPERATOR_SHELL_LINE);
   const tzLine = timeZoneLine(timeZone);
   if (tzLine) lines.push(tzLine);
   if (route && route.agent) {

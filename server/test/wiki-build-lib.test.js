@@ -511,3 +511,22 @@ test('the manifest and the summary record the fingerprint of the graph the build
   assert.equal(s.graphFingerprint, expected);
   assert.equal(JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8')).graphFingerprint, expected);
 });
+
+// Card glmps-2-0-251: the installer stage refuses any wiki page naming one of
+// this machine's other projects, so the build must leave those paths out by
+// default, not only the account name.
+test('by default the code map leaves out a tracked path that names one of the machine\'s other projects', async () => {
+  const { root } = fixtureRoot();
+  fs.mkdirSync(path.join(root, 'docs', 'inputs', 'acme-orbital'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'docs', 'inputs', 'acme-orbital', 'mockup.txt'), 'x\n');
+  const g = (...a) => execFileSync('git', ['-C', root, ...a], { encoding: 'utf8' }).trim();
+  g('init', '-q');
+  g('add', '-A');
+  const stateDir = tmp('mc-wbl-state-');
+  fs.writeFileSync(path.join(stateDir, 'scut-settings.json'), JSON.stringify({ defaultProjects: ['acme-orbital'] }));
+  const outDir = tmp('mc-wbl-out-');
+  await runWikiBuild({ root, outDir, stateDir, cacheFile: path.join(tmp('mc-wbl-c-'), 'c.json') });
+  const map = fs.readFileSync(path.join(outDir, 'code-map.html'), 'utf8');
+  assert.ok(map.includes('src/widgets/f1.js'), 'ordinary files are still listed');
+  assert.ok(!/acme-orbital/i.test(map), 'the project-named path is withheld');
+});

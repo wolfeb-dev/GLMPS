@@ -186,3 +186,32 @@ test('queryTask parses the PowerShell JSON', async () => {
   const s = await queryTask('\\GLMPS\\deploy-glmps2', { execFileImpl: impl });
   assert.deepEqual(s, { state: 'Ready', lastResult: 0, lastRunTs: Date.parse('2026-10-17T20:00:01Z') });
 });
+
+// Card glmps-2-0-252: a publish task reports why it stopped in its result file.
+test('a task result file names the reason a run failed, and a missing or stale one fails a clean exit', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'approval-result-'));
+  const PUBLISH = approvalsConfig({}).registry['publish-public'];
+  const startedTs = Date.now() - 1000;
+  const states = [{ state: 'Ready', lastResult: 1, lastRunTime: new Date(startedTs + 500).toISOString() }];
+  const resultFile = path.join(dir, 'publish-result.json');
+  try {
+    fs.writeFileSync(resultFile, JSON.stringify({ ok: false, step: 'scan', reason: 'private-text scan: 2 hits' }));
+    const failed = await runApprovalAction(PUBLISH, { startedTs, resultFile, execFileImpl: fakeExec({ states }).impl, sleep: noSleep, pollMs: 0 });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.error, 'private-text scan: 2 hits');
+    assert.match(outcomeText(PUBLISH, failed), /FAILED: private-text scan: 2 hits/);
+
+    const clean = [{ state: 'Ready', lastResult: 0, lastRunTime: new Date(startedTs + 500).toISOString() }];
+    fs.utimesSync(resultFile, new Date(startedTs - 3_600_000), new Date(startedTs - 3_600_000));
+    const stale = await runApprovalAction(PUBLISH, { startedTs, resultFile, execFileImpl: fakeExec({ states: clean }).impl, sleep: noSleep, pollMs: 0 });
+    assert.equal(stale.ok, false);
+    assert.match(stale.error, /no result/);
+
+    fs.writeFileSync(resultFile, JSON.stringify({ ok: true, version: '2.1.0' }));
+    const ok = await runApprovalAction(PUBLISH, { startedTs, resultFile, execFileImpl: fakeExec({ states: clean }).impl, sleep: noSleep, pollMs: 0 });
+    assert.equal(ok.ok, true);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

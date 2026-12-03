@@ -1,6 +1,8 @@
 // Card glmps-2-0-216: the release record the kernel really queues must pass
 // this shell's real allowlist. Card glmps-2-0-209 tested its release against a
 // fake git, and on the service every step was refused.
+// Card glmps-2-0-253: the package name is pinned here, not read from the machine's
+// own checkout, so the test holds on CI and in the public mirror, which renames it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -9,7 +11,7 @@ import path from 'node:path';
 import { validateGitopsOp } from '../src/lib/gitops-allow.js';
 import { createLaunchBroker } from '../../../server/lib/orchestration/launch-broker.js';
 import { createGitopsBroker } from '../../../server/lib/orchestration/gitops-broker.js';
-import { requestRelease } from '../../../server/lib/orchestration/release-version.js';
+import { requestRelease, RELEASED_PACKAGE } from '../../../server/lib/orchestration/release-version.js';
 import { waitFor } from '../../../server/test/helpers/wait-for.js';
 
 const REPO = 'D:\\glmps-2.0';
@@ -20,7 +22,7 @@ async function queued({ mr, card, taskClass }) {
   try {
     const launchBroker = createLaunchBroker({ file: path.join(dir, 'queue.json') });
     const broker = createGitopsBroker({ launchBroker, roots: () => ({ repos: [REPO], worktrees: WT }), pollMs: 5 });
-    const done = requestRelease({ run: (op) => broker.run(op), repoPath: REPO, mr, card, taskClass });
+    const done = requestRelease({ run: (op) => broker.run(op), repoPath: REPO, mr, card, taskClass, packageName: () => RELEASED_PACKAGE });
     await waitFor(() => launchBroker.pending().length === 1, { message: 'the release record is queued' });
     const [rec] = launchBroker.pending();
     const v = validateGitopsOp(rec.op, { roots: rec.op.roots, worktreesDir: WT });

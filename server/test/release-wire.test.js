@@ -189,3 +189,30 @@ test('AC-4: the queue does not start the next PR tests while a release is pendin
     await until(() => testRuns.length === 1, 'the next PR is tested once the release is done');
   }, { release: fakeRelease({ gate }) });
 });
+
+// Card glmps-2-0-252: the release hands its version to the public-release
+// trigger; only a minor release leaves one pending, and nothing is asked yet.
+test('glmps-2-0-252: a minor release leaves a pending public release, a patch release does not', async () => {
+  await withRelease(async ({ srv, card, addCard, merging, until }) => {
+    const base = `http://127.0.0.1:${srv.port}`;
+    const id = await addCard({ title: 'Add widgets' });
+    merging(id);
+    await srv.mergeQueueTick();
+    await until(() => devlog(card(id), /released v2\.1\.0/), 'released devlog line');
+    const view = await (await fetch(`${base}/api/public-release`)).json();
+    assert.equal(view.pending.version, '2.1.0');
+    assert.equal(view.pending.cardId, id);
+    assert.equal(view.prepare, null, 'no prepare before a green full-suite run');
+    const re = await fetch(`${base}/api/public-release/reask`, { method: 'POST' });
+    assert.equal(re.status, 409, 'nothing prepared to ask yet');
+  });
+  await withRelease(async ({ srv, card, addCard, merging, until }) => {
+    const id = await addCard({ title: 'Fix crash', prompt: 'fix the crash in the parser' });
+    merging(id);
+    await srv.mergeQueueTick();
+    await until(() => devlog(card(id), /released v2\.0\.1/), 'released devlog line');
+    const view = await (await fetch(`http://127.0.0.1:${srv.port}/api/public-release`)).json();
+    assert.equal(view.pending, null);
+    assert.equal(view.latest.version, '2.0.1');
+  });
+});

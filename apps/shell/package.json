@@ -1,7 +1,7 @@
 {
   "name": "glmps-shell",
   "productName": "GLMPS 2.0",
-  "version": "2.0.0",
+  "version": "2.1.2",
   "private": true,
   "description": "GLMPS desktop shell: the dashboard and Slack side by side in one window.",
   "license": "MIT",

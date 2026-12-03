@@ -22,6 +22,7 @@ const SEED_LIMIT = 30;
 const BOARD_IDS_LIMIT = 12;
 const SLACK_FRESH_MS = 30_000;
 const DEFAULT_STALE_MS = 15 * 60_000;
+const SYNC_MS = 60_000;
 
 const ease = (k) => 1 - (1 - k) * (1 - k);
 const num = (n) => n.toFixed(1);
@@ -52,7 +53,7 @@ export function arcSlice(pts, frac) {
   return { d, head };
 }
 
-export function createLiveMotion({ api, reduced = false, now = Date.now, clock = () => performance.now(), getJson, visible = () => true, announce = () => {}, onChange = () => {} }) {
+export function createLiveMotion({ api, reduced = false, now = () => Date.now(), clock = () => performance.now(), getJson, visible = () => true, announce = () => {}, onChange = () => {} }) {
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const svgEl = (tag, cls) => { const e = document.createElementNS(SVG_NS, tag); if (cls) e.setAttribute('class', cls); return e; };
   const fetchJson = getJson ?? (async (url) => {
@@ -67,7 +68,7 @@ export function createLiveMotion({ api, reduced = false, now = Date.now, clock =
   const waitingBy = new Map(); // card id -> session id
   const lastStatus = new Map();
   const lastTry = new Map();
-  let gone = false; let joining = false; let warned = false;
+  let gone = false; let joining = false; let warned = false; let syncing = false;
   let staleMs = api.data.live?.ok ? api.data.live.data.staleMs ?? DEFAULT_STALE_MS : DEFAULT_STALE_MS;
   const group = api.globe.layerGroup('motion', () => { for (const f of fx) if (f.type === 'arc') drawArc(f, clock()); });
   const alive = () => !gone && api.destroyed !== true;
@@ -226,6 +227,32 @@ export function createLiveMotion({ api, reduced = false, now = Date.now, clock =
     } catch (e) { warn(`Live sessions could not be refetched: ${e.message}`); } finally { joining = false; }
   }
 
+  // Once a minute the ring is matched to the live sessions: newcomers join and
+  // sessions the server no longer lists leave, except one waiting on the
+  // operator or being tracked (card glmps-2-0-250).
+  let lastSync = now();
+  async function sync() {
+    if (syncing || !agents()) return;
+    syncing = true;
+    try {
+      const body = await fetchJson('/api/sessions/live');
+      if (!alive()) return;
+      if (Number.isFinite(body?.staleMs)) staleMs = body.staleMs;
+      const list = Array.isArray(body?.sessions) ? body.sessions.filter((x) => x?.id) : [];
+      const named = new Set(list.map((x) => x.id));
+      for (const x of list) {
+        const m = agents().get(x.id);
+        if (m && Number.isFinite(x.lastTs)) m.s.lastTs = Math.max(m.s.lastTs ?? 0, x.lastTs);
+      }
+      const added = agents().add(list);
+      const n = now(); const tracked = api.trackedId?.() ?? null;
+      const leaving = agents().list().filter((m) => !named.has(m.s.id) && m.s.id !== tracked && statusOf(m, n) !== 'waiting').map((m) => m.s.id);
+      const removed = agents().remove?.(leaving) ?? [];
+      for (const id of removed) { store.forget(id); lastStatus.delete(id); lastTry.delete(id); }
+      if (added.length || removed.length) { paintAll(); onChange(added); }
+    } catch (e) { warn(`Live sessions could not be refetched: ${e.message}`); } finally { syncing = false; }
+  }
+
   // --- the event stream ------------------------------------------------------
   function onEvents(sid, events) {
     const n = now();
@@ -295,7 +322,12 @@ export function createLiveMotion({ api, reduced = false, now = Date.now, clock =
       else if (p.type === 'backlog' && Array.isArray(p.ids)) readCards(p.ids.slice(0, BOARD_IDS_LIMIT), {});
     },
     // The lens's existing 500 ms readout tick drives the per-second dial and timers.
-    tick() { if (alive()) paintAll(); },
+    tick() {
+      if (!alive()) return;
+      paintAll();
+      const n = now();
+      if (n - lastSync >= SYNC_MS) { lastSync = n; sync(); }
+    },
     active: () => loop.active(),
     effects: () => fx.length,
     destroy() {

@@ -76,6 +76,18 @@ test('launchHeader: a slack-origin ticket must say what it is waiting on before 
   assert.doesNotMatch(plain, /WAITING STATE/);
 });
 
+// glmps-2-0-254: handed-over commands kept carrying C:\ paths, which the
+// operator's Git Bash turns into C:Users... Every card, chat or not, any model.
+test('launchHeader: every card is told the operator runs commands in Git Bash on Windows (glmps-2-0-254)', () => {
+  const chat = qr.launchHeader({ job: { id: 'a', project: 'p', origin: { via: 'slack', channel: 'C1', thread_ts: '1.1' } }, port: 8123 });
+  const plain = qr.launchHeader({ job: { id: 'b', project: 'p' }, port: 8123 });
+  for (const h of [chat, plain]) {
+    assert.match(h, /OPERATOR SHELL: .*Git Bash on Windows/);
+    assert.match(h, /forward slashes/);
+    assert.match(h, /quote any path with a space/);
+  }
+});
+
 test('launchHeader: slack origin without channel/thread_ts adds no handoff line (incomplete origin)', () => {
   const h = qr.launchHeader({ job: { id: 'glmps-11', project: 'nq', origin: { via: 'slack' } }, port: 8123 });
   assert.doesNotMatch(h, /OWN the reply/i);

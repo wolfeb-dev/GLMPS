@@ -111,6 +111,23 @@ test('a request is refused with no phrase configured, no room, or one already pe
   assert.deepEqual(refusals(s.stateDir).map((e) => e.reason), ['no-room', 'already-pending']);
 });
 
+// Card glmps-2-0-253: the publish approval is bound to the version the operator was shown.
+test('a request bound to a version and commit logs both on the request entry; a malformed bind is refused', async () => {
+  const { a, stateDir, posts } = setup();
+  const sha = 'b'.repeat(40);
+  assert.equal((await a.request({ action: 'test-action', ticketId: 'T1', bind: { version: '2.1.0', sha } })).ok, true);
+  const req = readLog(stateDir).find((e) => e.type === 'request');
+  assert.deepEqual([req.version, req.sha], ['2.1.0', sha]);
+  const bad = setup();
+  assert.equal((await bad.a.request({ action: 'test-action', ticketId: 'T1', bind: { version: '2.1', sha } })).reason, 'bad-bind');
+  assert.equal((await bad.a.request({ action: 'test-action', ticketId: 'T1', bind: { version: '2.1.0', sha: 'zz' } })).reason, 'bad-bind');
+  assert.equal(posts.length, 1);
+  assert.ok(REFUSAL_TEXT['bad-bind']);
+  const plain = setup();
+  await plain.a.request({ action: 'test-action', ticketId: 'T1' });
+  assert.equal('version' in readLog(plain.stateDir).find((e) => e.type === 'request'), false, 'an unbound request logs no version');
+});
+
 test('the operator replying the phrase runs the action once and posts the outcome', async () => {
   const { a, stateDir, posts, runs } = setup();
   await a.request({ action: 'test-action', ticketId: 'T1' });
@@ -605,4 +622,62 @@ test('a hold this process took is its own live run, whatever the ledger says', (
   beginMaintenance(stateDir, { runId: 'apr-here', now: 2_000 });
   assert.equal(releaseOrphanedMaintenance(stateDir, { entries: [], resumer: false, bootTs: 1_000, now: 2_000 }), false);
   assert.ok(readMaintenance(stateDir, 2_000));
+});
+
+// Card glmps-2-0-252: the public publish asks in the main channel, stays open
+// 24 hours, is never agent-runnable, and names a failed task's reason.
+test('prepare-public and publish-public ship as scheduled tasks no agent may run', () => {
+  const { registry } = approvalsConfig({});
+  for (const name of ['prepare-public', 'publish-public']) {
+    const d = registry[name];
+    assert.ok(d, name);
+    assert.equal(d.agentMayRun, false, `${name} is not agent-runnable`);
+    assert.equal(d.scheduledTask, `\\GLMPS\\${name}`);
+    assert.match(d.resultFile, /public-release/);
+  }
+  assert.equal(registry['publish-public'].requestTtlMs, 24 * 3_600_000);
+  assert.equal(registry['deploy-glmps2'].requestTtlMs, REQUEST_TTL_MS, 'other actions keep 15 minutes');
+});
+
+test('an agent run of publish-public is refused and nothing runs', async () => {
+  const { a, runs, stateDir } = setup({ actions: { 'publish-public': { description: 'publish', file: '/bin/true', agentMayRun: false } } });
+  const r = await a.runRegistered({ action: 'publish-public', ticketId: 'T1', trigger: 'agent', requireAgent: true });
+  assert.deepEqual(r, { ok: false, reason: 'not-agent-runnable' });
+  assert.equal(runs.length, 0);
+  assert.equal(refusals(stateDir)[0].reason, 'not-agent-runnable');
+});
+
+test('a channel request posts a top-level thread with its detail and a 24-hour expiry, and the phrase there approves it', async () => {
+  const actions = { 'publish-public': { description: 'publish the mirror', file: '/bin/true', requestTtlMinutes: 1440 } };
+  const { a, posts, runs, clock } = setup({ actions });
+  const r = await a.request({ action: 'publish-public', channel: 'CMAIN', detail: 'GLMPS v2.1.0\n- one change (c-1)' });
+  assert.equal(r.ok, true);
+  assert.equal(r.thread_ts, 'post-1');
+  assert.equal(r.expiresAt, clock.t + 24 * 3_600_000);
+  assert.equal(posts[0].channel, 'CMAIN');
+  assert.ok(!posts[0].thread_ts, 'a new top-level thread');
+  assert.match(posts[0].text, /GLMPS v2\.1\.0\n- one change \(c-1\)/);
+  assert.match(posts[0].text, /\(24 hours\)/);
+  clock.t += 20 * 3_600_000;
+  assert.equal(await a.onMessage({ channel: 'CMAIN', thread_ts: 'post-1', user: OPERATOR, fromBot: false, text: PHRASE }), true);
+  await a.settled();
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].def.name, 'publish-public');
+});
+
+test('a run with a resultFile is handed its absolute path, and onFinished names the action', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'approvals-'));
+  const seen = [];
+  const opts = [];
+  const a = makeApprovals({
+    stateDir, getConfig: () => approvalsConfig({ phrase: PHRASE, actions: { x: { description: 'x', file: '/bin/true', resultFile: 'public-release/r.json' } } }),
+    getAllowedUsers: () => [OPERATOR], findRoomByTicket: () => null, post: async () => ({}),
+    runAction: async (def, o) => { opts.push(o); return { ok: false, exitCode: 1, error: 'scan failed', health: null }; },
+    onFinished: (r) => seen.push(r), now: () => 1_000_000,
+  });
+  await a.runRegistered({ action: 'x', ticketId: null, trigger: 'public-release' });
+  await a.settled();
+  assert.equal(opts[0].resultFile, join(stateDir, 'public-release', 'r.json'));
+  assert.equal(seen[0].action, 'x');
+  assert.equal(seen[0].result.error, 'scan failed');
 });

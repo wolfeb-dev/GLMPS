@@ -565,6 +565,18 @@ const agentsLayer = {
         if (fresh.length) api.globe.render();
         return fresh;
       },
+      // Takes sessions off the ring and re-spaces the rest (card glmps-2-0-250).
+      remove(ids) {
+        const drop = new Set(ids);
+        const out = marks.filter((x) => drop.has(x.s.id));
+        if (!out.length) return [];
+        for (const x of out) { x.g.remove(); x.vec.remove(); }
+        const kept = marks.filter((x) => !drop.has(x.s.id));
+        marks.length = 0;
+        kept.forEach((x, i) => { x.i = i; marks.push(x); });
+        api.globe.render();
+        return out.map((x) => x.s.id);
+      },
     };
     // Where an agent's mark sits at a zoom, so tracking can centre on it
     // before the next render has placed it.

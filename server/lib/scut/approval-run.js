@@ -5,6 +5,7 @@
 // service has no git credentials), so the exit status is the task's last
 // result, read once the task stops running.
 import { execFile } from 'node:child_process';
+import fs from 'node:fs';
 import { verifyDeployedHealthz, readRepoHead } from '../kernel/deploy-verify.js';
 
 // The task name rides in an environment variable so nothing from config is
@@ -78,7 +79,7 @@ export async function checkHealth(url, { fetchImpl = fetch, attempts = 6, sleep 
  * Run (or, with resume, keep waiting on) one action.
  * @returns {Promise<{ok:boolean, exitCode:number|null, error?:string, health:object|null}>}
  */
-export async function runApprovalAction(def, { startedTs, resume = false, execFileImpl = execFile, fetchImpl = fetch, now = Date.now, sleep, pollMs, query, readHead } = {}) {
+export async function runApprovalAction(def, { startedTs, resume = false, resultFile = null, execFileImpl = execFile, fetchImpl = fetch, now = Date.now, sleep, pollMs, query, readHead } = {}) {
   let exitCode = null;
   const readHeadAt = readHead ?? ((dir) => readRepoHead(dir, { execFileImpl }));
   // An update that finds nothing new exits 0 without restarting, so the old
@@ -113,5 +114,19 @@ export async function runApprovalAction(def, { startedTs, resume = false, execFi
   const healthy = !health || (!health.error && !health.mismatch && health.status >= 200 && health.status < 300);
   const result = { ok: exitCode === 0 && healthy, exitCode, health };
   if (health?.mismatch) result.error = health.mismatch;
+  if (resultFile) {
+    const doc = readResult(resultFile, startedTs);
+    if (!doc) { result.ok = false; result.error ??= 'the task wrote no result for this run'; }
+    else if (doc.ok !== true) { result.ok = false; result.error = String(doc.reason ?? 'the task reported a failure').slice(0, 300); }
+  }
   return result;
+}
+
+// The task's own { ok, reason } document (card glmps-2-0-252), only if this run wrote it.
+function readResult(file, startedTs) {
+  try {
+    if (fs.statSync(file).mtimeMs < startedTs - START_SLACK_MS) return null;
+    const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return doc && typeof doc === 'object' ? doc : null;
+  } catch { return null; }
 }

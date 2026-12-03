@@ -308,3 +308,37 @@ test('glmps-2-0-210: Wall mode keeps clear of the canvas fallback search, and on
   assert.match(css, /@media \(max-width: 900px\) \{[^}]*\.has-canvas-search \.surface-wall \{ max-width: 236px; \}/, 'the narrower rail moves the search, so the cap follows');
   assert.match(css, /@media \(max-width: 560px\) \{[^@]*\.has-canvas-search \.surface-wall \{ top: 58px; z-index: 4; max-width: none; \}[^@]*\.has-canvas-search \.surface-left \{ top: 110px; \}/, 'phone: the bar drops under the full-width search, the rail with it, and the dropdown stays on top');
 });
+
+// Card glmps-2-0-250: the ring re-reads the live sessions once a minute and
+// drops the ones the server no longer lists, so finished sessions do not pile
+// up as idle until a reload.
+async function withClockAhead(ms, fn) {
+  const real = Date.now;
+  Date.now = () => real() + ms;
+  try { return await fn(); } finally { Date.now = real; }
+}
+
+test('glmps-2-0-250: a session that leaves the live list leaves the ring and the roster within a minute', async () => {
+  const r = await rig();
+  try {
+    assert.ok(r.mark('s2'), 's2 starts on the ring');
+    r.state.live = { ...r.state.live, sessions: [r.state.live.sessions[0]] };
+    await withClockAhead(61_000, () => waitFor(() => !r.mark('s2'), { message: 's2 dropped' }));
+    assert.ok(r.mark('s1'), 's1 stays');
+    await waitFor(() => r.q('.roster-row').length === 1, { message: 'roster follows the ring' });
+  } finally { r.done(); }
+});
+
+test('glmps-2-0-250: a session waiting on the operator stays on the ring after it leaves the live list', async () => {
+  const held = { id: 'c2', state: 'held', runSession: { sessionId: 's2' }, updatedAt: iso(Date.now() - 125000), devLog: [] };
+  const r = await rig({ backlog: [{ id: 'c2', state: 'held', origin: null }], cards: { c2: held } });
+  try {
+    await waitFor(() => r.mark('s2').dataset.state === 'waiting', { message: 'waiting state' });
+    r.state.live = { ...r.state.live, sessions: [] };
+    const before = r.state.calls.filter((c) => c === '/api/sessions/live').length;
+    await withClockAhead(61_000, () => waitFor(() => r.state.calls.filter((c) => c === '/api/sessions/live').length > before, { message: 're-read' }));
+    await flush();
+    assert.ok(r.mark('s2'), 'the waiting session is kept');
+    assert.equal(r.mark('s1'), undefined, 'the quiet one is dropped');
+  } finally { r.done(); }
+});

@@ -151,6 +151,9 @@ test('tray menu: the quit item says the kernel keeps running; toggles reflect se
   assert.equal(byId['toggle-close-to-tray'].checked, false);
   assert.equal(byId['toggle-launch-at-login'].enabled, false);
   assert.equal(byId['toggle-launch-at-login'].label, 'Run at startup');
+  assert.equal(byId['toggle-server-mode'].checked, false);
+  assert.equal(byId['toggle-server-mode'].label, 'Server mode (LAN access)');
+  assert.equal(byId['toggle-server-mode'].enabled, true);
   assert.equal(byId['kernel-owned'], undefined, 'no in-app line while the service runs the kernel');
   assert.equal(m.at(-1).label, 'Quit shell (kernel keeps running)');
 });

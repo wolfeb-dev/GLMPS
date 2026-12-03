@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { discoverClaudeSessions, discoverAgSessions, livenessOf, isInternalSession, createStatusReader, procStartsOf, procStartsSettled } from '../lib/observability/sessions.js';
-import { createClaudeDiscovery } from '../lib/observability/sessions.js';
+import { createClaudeDiscovery, createTranscriptActivity } from '../lib/observability/sessions.js';
 
 const tmpDirs = [];
 process.on('exit', () => { for (const d of tmpDirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } });
@@ -427,4 +427,70 @@ test('a live session in a cold dir is found and restatted without waiting for th
   const later = new Date(Date.now() + 5000);
   fs.utimesSync(path.join(dir, 'live2.jsonl'), later, later);
   assert.equal(byIdOf(discover(P)).live2.mtimeMs, fs.statSync(path.join(dir, 'live2.jsonl')).mtimeMs);
+});
+
+// Card glmps-2-0-250: Claude Code appends title, mode and cost records (no
+// timestamp) to old transcripts; those writes are not session activity.
+const rec = (o) => JSON.stringify(o) + '\n';
+const at = (ms) => new Date(ms).toISOString();
+
+test('transcript activity: a write of untimestamped records keeps the previous activity time', () => {
+  const dir = mkTmp(); const f = path.join(dir, 't.jsonl');
+  const old = Date.now() - 30 * 24 * 3600_000;
+  fs.writeFileSync(f, rec({ type: 'user', timestamp: at(old) }));
+  fs.utimesSync(f, old / 1000, old / 1000);
+  const activity = createTranscriptActivity();
+  assert.equal(Math.round(activity(f)), Math.round(fs.statSync(f).mtimeMs), 'a cold file answers its mtime');
+  fs.appendFileSync(f, rec({ type: 'custom-title', customTitle: 'x' }) + rec({ type: 'mode', mode: 'normal' }));
+  assert.ok(Date.now() - fs.statSync(f).mtimeMs < 60_000, 'the append made the file hot');
+  assert.equal(Math.round(activity(f)), Math.round(old), 'title and mode records are not activity');
+});
+
+test('transcript activity: a write that adds a timestamped record is activity', () => {
+  const dir = mkTmp(); const f = path.join(dir, 't.jsonl');
+  const old = Date.now() - 30 * 24 * 3600_000;
+  fs.writeFileSync(f, rec({ type: 'user', timestamp: at(old) }));
+  fs.utimesSync(f, old / 1000, old / 1000);
+  const activity = createTranscriptActivity();
+  activity(f);
+  fs.appendFileSync(f, rec({ type: 'assistant', timestamp: at(Date.now()) }));
+  assert.equal(activity(f), fs.statSync(f).mtimeMs);
+});
+
+test('transcript activity: a hot file seen for the first time takes its newest timestamp, capped at the mtime', () => {
+  const dir = mkTmp(); const f = path.join(dir, 't.jsonl');
+  const old = Date.now() - 5 * 24 * 3600_000;
+  fs.writeFileSync(f, rec({ type: 'user', timestamp: at(old - 1000) }) + rec({ type: 'assistant', timestamp: at(old) }) + rec({ type: 'cost-state', totalCostUSD: 1 }));
+  assert.equal(createTranscriptActivity()(f), old);
+  const g = path.join(dir, 'u.jsonl');
+  fs.writeFileSync(g, rec({ type: 'mode', mode: 'normal' }));
+  assert.equal(createTranscriptActivity()(g), fs.statSync(g).mtimeMs, 'no timestamp anywhere falls back to the mtime');
+});
+
+test('transcript activity: a record split across two reads still counts', () => {
+  const dir = mkTmp(); const f = path.join(dir, 't.jsonl');
+  const old = Date.now() - 30 * 24 * 3600_000;
+  fs.writeFileSync(f, rec({ type: 'user', timestamp: at(old) }));
+  fs.utimesSync(f, old / 1000, old / 1000);
+  const activity = createTranscriptActivity();
+  activity(f);
+  const line = rec({ type: 'assistant', timestamp: at(Date.now()) });
+  fs.appendFileSync(f, line.slice(0, 20));
+  activity(f);
+  fs.appendFileSync(f, line.slice(20));
+  assert.equal(activity(f), fs.statSync(f).mtimeMs);
+});
+
+test('poll discovery reports activity time, so a title write does not revive an ended session', () => {
+  const P = projectsFixture(1);
+  const dir = path.join(P.projectsDir, 'D--ghost');
+  fs.mkdirSync(dir);
+  const f = path.join(dir, 'ghost.jsonl');
+  const old = Date.now() - 30 * 24 * 3600_000;
+  fs.writeFileSync(f, rec({ type: 'user', timestamp: at(old) }));
+  fs.utimesSync(f, old / 1000, old / 1000);
+  const discover = createClaudeDiscovery({ cycleTicks: 1 });
+  discover(P);
+  fs.appendFileSync(f, rec({ type: 'custom-title', customTitle: 'x' }));
+  assert.equal(Math.round(byIdOf(discover(P)).ghost.mtimeMs), Math.round(old));
 });

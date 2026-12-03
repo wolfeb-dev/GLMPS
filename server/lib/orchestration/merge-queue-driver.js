@@ -23,7 +23,7 @@ export function createMergeQueueDriver(deps) {
     P, env, cfg, mergeJobs, runGh, runReviewGit, runMergeJobImpl, countQueueTestProcs, releaseRun,
     gitopsViaShell, gitopsBroker, shellSeams, mergeTestsRun, mainSuiteLoop, batchReviewLoop,
     checkoutFor, saveMergeRequest, mergeQueueMayRun, maintenanceHold, redFor, haltMergeQueue,
-    broadcastBacklog, autoDeployTick, resumeStrandedTick, getScut,
+    broadcastBacklog, autoDeployTick, resumeStrandedTick, getScut, onReleased = null,
   } = deps;
 
   // glmps-2-0-runtime-125: the testing stage, restored after B-Lean without the
@@ -173,13 +173,19 @@ export function createMergeQueueDriver(deps) {
         const { repoPath } = await checkoutFor(mr);
         if (!repoPath || testRealGitWriteRefused(repoPath, { env, onResolveError: (reason) => reportMiss('test-write-guard', reason) })) return;
         const card = backlogStore.load(P.stateDir).items.find((i) => i.id === id);
+        const taskClass = classifyTask({ firstPrompt: card?.prompt ?? card?.title ?? '' }).taskClass;
         const r = await releaseVersion.requestRelease({
           run: runReleaseOp, repoPath, mr,
           card: { id, summary: card?.gate?.summary },
-          taskClass: classifyTask({ firstPrompt: card?.prompt ?? card?.title ?? '' }).taskClass,
+          taskClass,
         });
         if (r.skipped) return;
-        if (r.ok) note(`released v${r.version}`);
+        if (r.ok) {
+          note(`released v${r.version}`);
+          // Card glmps-2-0-252: a minor release is offered for the public repo.
+          try { onReleased?.({ version: r.version, sha: r.sha, bump: releaseVersion.bumpKind(taskClass), cardId: id }); }
+          catch (e) { reportMiss('public-release', `${id}: ${e?.message ?? String(e)}`); }
+        }
         else { reportMiss('release-version', `${id}: ${r.reason}`); note(`release failed (the merge stands): ${r.reason}`); }
       } catch (e) { reportMiss('release-version', `${id}: ${e?.message ?? String(e)}`); }
     }).finally(() => mergeJobs.delete(key));

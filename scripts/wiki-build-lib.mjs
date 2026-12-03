@@ -15,7 +15,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildSections } from '../server/lib/observability/wiki-build.js';
-import { buildingAccountNames } from '../server/lib/governance/private-text-scan.js';
+import { buildingPrivateNames } from '../server/lib/governance/private-text-scan.js';
+import { load as loadBoard } from '../server/lib/orchestration/backlog-store.js';
+import { getPaths } from '../server/lib/paths.js';
 import { graphFingerprint } from '../server/lib/observability/graph-fingerprint.js';
 import { enrichSection } from '../server/lib/observability/wiki-llm.js';
 import { renderDoc, renderManifest } from '../server/lib/observability/wiki-render.js';
@@ -100,10 +102,10 @@ export async function runWikiBuild({
   onModelCall = () => {}, progress = () => {}, voice = loadVoice(),
   privateNames = null,
 } = {}) {
-  // Neither the building account's name nor the profile the state dir sits in
-  // may appear in a page; a built-in account (the service runs as SYSTEM) is
-  // not a name.
-  privateNames = privateNames ?? buildingAccountNames(stateDir);
+  // The same names the installer stage refuses (account, profile and this
+  // machine's other projects), so a page that would fail the stage is never
+  // published (card glmps-2-0-251); a built-in account is not a name.
+  privateNames = privateNames ?? buildingPrivateNames({ stateDir, claudeSettingsFile: getPaths(process.env).settingsFile, loadBoard });
   root = path.resolve(root);
   const graphPath = path.join(root, 'graphify-out', 'graph.json');
   if (!fs.existsSync(graphPath)) return { skipped: 'no-graph', graphPath };

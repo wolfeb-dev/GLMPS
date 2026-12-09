@@ -215,6 +215,14 @@ NODE="${GLMPS_NODE:-node}"
 # installs, updates and sign-ins act on the whole PC, so a sandbox skips them.
 sandboxed() { [[ -n "${GLMPS_SETUP_SANDBOX:-}" ]]; }
 
+# pkg_install WINGET_ID BREW_FORMULA: the two installs this script runs before
+# the dependency plan exists, through the same package manager the plan uses.
+if [[ "$(uname -s)" == Darwin ]]; then PKG_TOOL=Homebrew; else PKG_TOOL=winget; fi
+pkg_install() {
+  if [[ "$PKG_TOOL" == Homebrew ]]; then brew install "$2"
+  else winget install --id "$1" --exact --source winget --accept-package-agreements --accept-source-agreements; fi
+}
+
 # install_dep NAME "COMMAND": runs one confirmed install or update. graphify
 # installs through the same provisionGraphify path `glmps init` uses.
 install_dep() {
@@ -223,8 +231,8 @@ install_dep() {
   local -a argv
   if [[ "$name" == graphify && "$cmd" == uv\ tool\ install* ]]; then
     "$NODE" "$SETUP_DIR/provision-graphify.mjs" || rc=$?
-    if (( rc == 3 )) && confirm "graphify installs through uv, which is missing. Install uv with winget?"; then
-      winget install --id astral-sh.uv --exact --source winget --accept-package-agreements --accept-source-agreements || return 1
+    if (( rc == 3 )) && confirm "graphify installs through uv, which is missing. Install uv with $PKG_TOOL?"; then
+      pkg_install astral-sh.uv uv || return 1
       note "uv was just installed; if graphify still fails, open a new terminal and re-run this wizard."
       rc=0; "$NODE" "$SETUP_DIR/provision-graphify.mjs" || rc=$?
     fi
@@ -266,9 +274,8 @@ say "without your yes, one item at a time."
 printf '\n'
 if ! command -v "$NODE" >/dev/null 2>&1 && [[ ! -x "$NODE" ]]; then
   warn "Node.js was not found, and the setup helpers need it."
-  if ! sandboxed && confirm "Install Node.js LTS with winget?"; then
-    winget install --id OpenJS.NodeJS.LTS --exact --source winget --accept-package-agreements --accept-source-agreements \
-      || SKIPPED+=("Node.js install failed")
+  if ! sandboxed && confirm "Install Node.js with $PKG_TOOL?"; then
+    pkg_install OpenJS.NodeJS.LTS node || SKIPPED+=("Node.js install failed")
     note "Open a new terminal and re-run this wizard so Node.js is on the PATH."
   else
     SKIPPED+=("Node.js: install it, then re-run this wizard")

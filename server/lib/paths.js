@@ -39,6 +39,20 @@ export function schtasksExe(env = process.env) {
 // Claude Code turns every non-alphanumeric character into '-', dots included
 // (D:\my-app-2.0 -> D--my-app-2-0); keeping the dot pointed the
 // live 2.0 kernel at a folder that never exists (glmps-2-0-37).
+// Per-OS app data roots: roaming holds settings (%APPDATA%), local holds
+// installs and caches (%LOCALAPPDATA%). macOS keeps both in Application
+// Support; Linux follows XDG.
+export function appDataDirs({ platform = process.platform, env = process.env, home = os.homedir() } = {}) {
+  if (platform === 'win32') {
+    return { roaming: env.APPDATA ?? path.join(home, 'AppData', 'Roaming'), local: env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local') };
+  }
+  if (platform === 'darwin') {
+    const support = path.join(home, 'Library', 'Application Support');
+    return { roaming: support, local: support };
+  }
+  return { roaming: env.XDG_CONFIG_HOME ?? path.join(home, '.config'), local: env.XDG_DATA_HOME ?? path.join(home, '.local', 'share') };
+}
+
 export function claudeProjectDirName(p) { return String(p).replace(/[^a-zA-Z0-9]/g, '-'); }
 const DEFAULT_MEMORY_DIR_NAME = claudeProjectDirName(_repoRoot);
 
@@ -98,8 +112,7 @@ export function getPaths(env = process.env, profile = null, { processEnv = proce
           ];
   const antigravityDir = antigravityDirs[0]; // primary (kept for backward compat)
   const stateDir = envStateDirOverride(env) ?? profile?.stateDir ?? (testProcess ? noRealAdapterDataDir('state') : homeStateDir(home));
-  const appData = env.APPDATA ?? path.join(home, 'AppData', 'Roaming');
-  const localAppData = env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local');
+  const { local: localAppData } = appDataDirs({ env, home });
 
   // Hermes agent home: $HERMES_HOME (a persisted user var on Windows), else platform default
   // (%LOCALAPPDATA%\hermes on Windows, ~/.hermes on POSIX). GLMPS_HERMES_DIR overrides (tests).

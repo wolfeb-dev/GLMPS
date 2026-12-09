@@ -25,9 +25,12 @@ const PROC_START_TTL_MS = 10 * 60_000;
 const PROC_START_FAIL_TTL_MS = 60_000;
 const procStartCache = new Map();
 let procStartProbe = null;
+// Off Windows the value is what Claude Code itself writes there: `ps -o
+// lstart= -p <pid>` under LC_ALL=C TZ=UTC (read from the CLI, 2.1.3xx).
+const PS_PLATFORMS = new Set(['darwin', 'linux', 'freebsd', 'openbsd']);
 export function procStartsOf(pids, { platform = process.platform, execFileImpl = execFile, now = Date.now() } = {}) {
   const out = new Map();
-  if (platform !== 'win32') return out; // unverifiable elsewhere, so never live
+  if (platform !== 'win32' && !PS_PLATFORMS.has(platform)) return out; // unverifiable, so never live
   const want = new Set(pids);
   for (const pid of procStartCache.keys()) if (!want.has(pid)) procStartCache.delete(pid);
   const due = [];
@@ -36,7 +39,7 @@ export function procStartsOf(pids, { platform = process.platform, execFileImpl =
     if (c?.start != null) out.set(pid, c.start);
     if (!c || now - c.at >= (c.start == null ? PROC_START_FAIL_TTL_MS : PROC_START_TTL_MS)) due.push(pid);
   }
-  if (due.length && !procStartProbe) procStartProbe = probeProcStarts(due, execFileImpl, now).finally(() => { procStartProbe = null; });
+  if (due.length && !procStartProbe) procStartProbe = probeProcStarts(due, execFileImpl, now, platform).finally(() => { procStartProbe = null; });
   return out;
 }
 
@@ -46,18 +49,23 @@ export function procStartsSettled() {
   return procStartProbe ?? Promise.resolve();
 }
 
-function probeProcStarts(pids, execFileImpl, startedAt) {
+function probeProcStarts(pids, execFileImpl, startedAt, platform) {
   return new Promise((resolve) => {
     const done = (text) => {
       const got = new Map();
       for (const line of String(text ?? '').split(/\r?\n/)) {
-        const m = /^(\d+) (\d+)$/.exec(line.trim());
+        const m = /^(\d+) +(\S.*)$/.exec(line.trim());
         if (m) got.set(Number(m[1]), m[2]);
       }
       for (const pid of pids) procStartCache.set(pid, { start: got.get(pid) ?? null, at: startedAt });
       resolve();
     };
     try {
+      if (platform !== 'win32') {
+        execFileImpl('ps', ['-o', 'pid=,lstart=', '-p', pids.join(',')],
+          { timeout: 10_000, encoding: 'utf-8', env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' } }, (err, stdout) => done(stdout ?? err?.stdout));
+        return;
+      }
       execFileImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         `Get-Process -Id ${pids.join(',')} -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.Id) $($_.StartTime.ToFileTimeUtc())\" }`],
       { windowsHide: true, timeout: 10_000, encoding: 'utf-8' }, (err, stdout) => done(stdout ?? err?.stdout));

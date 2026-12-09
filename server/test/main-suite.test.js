@@ -496,3 +496,73 @@ test('with no run start on record the last run end bounds the history check (glm
   await h.loop.maker();
   assert.equal(asked[0].sinceTs, ended);
 });
+
+// Card glmps-2-0-271: an environment-only red at an unchanged tip clears within the hour, not at the nightly backstop.
+import { RED_RECHECK_MS } from '../lib/orchestration/main-suite.js';
+
+test('isDue: a red branch at an unchanged tip is rechecked once the last run is older than the recheck interval (glmps-2-0-271)', () => {
+  const red = (ageMs) => ({ lastTestedSha: 't', red: { sha: 't' }, lastRunTs: new Date(NOW - ageMs).toISOString() });
+  const before = isDue({ rec: red(RED_RECHECK_MS - 60_000), tip: 't', nowMs: NOW });
+  assert.equal(before.due, false);
+  assert.equal(before.reason, 'tip already tested');
+  const after = isDue({ rec: red(RED_RECHECK_MS), tip: 't', nowMs: NOW });
+  assert.equal(after.due, true);
+  assert.match(after.reason, /red at an unchanged tip; rechecking/);
+  assert.equal(RED_RECHECK_MS, 60 * 60_000);
+  assert.equal(isDue({ rec: { ...red(RED_RECHECK_MS), red: null }, tip: 't', nowMs: NOW }).due, false, 'a green tip is never rerun early');
+});
+
+test('a red tip that is rechecked and still red keeps its record: no bisect, no second card, no new alert (glmps-2-0-271)', async () => {
+  const redRec = { sha: 'tip9', ts: '2026-10-29T18:00:00.000Z', files: ['server/test/x.test.js'], culprit: 'm2', subject: 's', good: 'g0', bad: 'm2', steps: 2, cardId: 'c-red' };
+  const h = harness({
+    state: { 'acme/w@main': { lastTestedSha: 'tip9', lastGreenSha: 'g0', red: redRec, lastRunTs: new Date(NOW - RED_RECHECK_MS).toISOString() } },
+    results: { tip9: 'fail' },
+  });
+  const out = await h.loop.maker();
+  assert.equal(out.outcome, 'done');
+  assert.equal(h.runs.length, 1, 'no bisect on a recheck');
+  assert.equal(h.cards.length, 0, 'no second red-base card');
+  const rec = h.state()['acme/w@main'];
+  assert.deepEqual(rec.red, redRec, 'same red record, so the alert keeps its ts');
+  assert.match(rec.lastDueReason, /rechecking/);
+  assert.equal(rec.lastRunTs, new Date(NOW).toISOString(), 'the next recheck waits another interval');
+  assert.equal(mainSuiteAlerts(h.state()).length, 1);
+});
+
+test('a red tip that is rechecked and passes turns green (glmps-2-0-271)', async () => {
+  const h = harness({
+    state: { 'acme/w@main': { lastTestedSha: 'tip9', lastGreenSha: 'g0', red: { sha: 'tip9', ts: 'x', files: ['server/test/x.test.js'] }, lastRunTs: new Date(NOW - RED_RECHECK_MS).toISOString() } },
+  });
+  await h.loop.maker();
+  const rec = h.state()['acme/w@main'];
+  assert.equal(rec.red, null);
+  assert.equal(rec.lastGreenSha, 'tip9');
+  assert.equal(mainSuiteAlerts(h.state()).length, 0);
+});
+
+// Review of glmps-2-0-271: a genuinely red tip with no fix merged must not run
+// the whole suite hourly forever; after RED_RECHECK_MAX rechecks it waits for the nightly.
+import { RED_RECHECK_MAX } from '../lib/orchestration/main-suite.js';
+
+test('isDue: a red tip stops being rechecked hourly after RED_RECHECK_MAX rechecks and falls back to the nightly', () => {
+  assert.equal(RED_RECHECK_MAX, 3);
+  const red = (ageMs, rechecks) => ({ lastTestedSha: 't', red: { sha: 't' }, redRechecks: rechecks, lastRunTs: new Date(NOW - ageMs).toISOString() });
+  assert.equal(isDue({ rec: red(RED_RECHECK_MS, RED_RECHECK_MAX - 1), tip: 't', nowMs: NOW }).due, true);
+  const capped = isDue({ rec: red(RED_RECHECK_MS, RED_RECHECK_MAX), tip: 't', nowMs: NOW });
+  assert.equal(capped.due, false);
+  assert.match(capped.reason, /rechecked 3 times; next run at the nightly/);
+  const nightly = isDue({ rec: red(NIGHTLY_MS, RED_RECHECK_MAX), tip: 't', nowMs: NOW });
+  assert.equal(nightly.due, true);
+  assert.match(nightly.reason, /nightly/);
+});
+
+test('the loop counts each recheck that stays red, and a new result resets the count', async () => {
+  const redRec = { sha: 'tip9', ts: 'x', files: ['server/test/x.test.js'], culprit: 'm2' };
+  const stale = { lastTestedSha: 'tip9', lastGreenSha: 'g0', red: redRec, redRechecks: 1, lastRunTs: new Date(NOW - RED_RECHECK_MS).toISOString() };
+  const still = harness({ state: { 'acme/w@main': stale }, results: { tip9: 'fail' } });
+  await still.loop.maker();
+  assert.equal(still.state()['acme/w@main'].redRechecks, 2);
+  const fixed = harness({ state: { 'acme/w@main': stale } });
+  await fixed.loop.maker();
+  assert.equal(fixed.state()['acme/w@main'].redRechecks, 0);
+});

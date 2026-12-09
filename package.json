@@ -1,6 +1,6 @@
 {
   "name": "glmps",
-  "version": "2.1.2",
+  "version": "2.3.4",
   "private": true,
   "description": "Local dashboard showing live, per-session what every Claude Code / CLI agent session is doing: skills, agents, memory, CLAUDE.md, git, file edits.",
   "license": "MIT",

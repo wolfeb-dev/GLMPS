@@ -1,26 +1,36 @@
 // apps/shell/src/lib/setup/actions.js
 // What the setup wizard can run, and nothing else. Three ways to start a
-// process, each closed: a visible console window for the installs and sign-ins
-// (argv built only from the constants below), a kernel script from a fixed
-// allowlist run with the bundled node, and `reg query` to refresh PATH.
+// process, each closed: a visible console window (Terminal on a Mac) for the
+// installs and sign-ins (argv built only from the constants below), a kernel
+// script from a fixed allowlist run with the bundled node, and a PATH refresh
+// (`reg query` on Windows, a login shell on a Mac). One wizard for both
+// platforms: only the install recipes and the visible runner differ.
 // Secrets travel to a child by environment variable only: nothing here logs,
 // echoes or returns one. No electron import.
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { windowsCmdPath } from '../terminal-recipe.js';
 
 const winget = (verb, id) => ['winget', verb, '--id', id, '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements'];
 const wingetDep = (id) => ({ install: winget('install', id), update: winget('upgrade', id) });
+const brewDep = (name, { cask = false } = {}) => {
+  const kind = cask ? ['--cask'] : [];
+  return { install: ['brew', 'install', ...kind, name], update: ['brew', 'upgrade', ...kind, name] };
+};
+const UV_GRAPHIFY = { install: ['uv', 'tool', 'install', 'graphifyy'], update: ['uv', 'tool', 'install', 'graphifyy@latest'] };
 
 // A parity-tested copy of the install/update argv in server/lib/chassis/deps.js
-// (DEP_MANIFEST): the packaged shell cannot import server code.
+// (DEP_MANIFEST): the packaged shell cannot import server code. The top-level
+// install/update are the Windows argv; darwin holds the Homebrew one.
 export const DEP_COMMANDS = Object.freeze({
-  node: wingetDep('OpenJS.NodeJS.LTS'),
-  git: wingetDep('Git.Git'),
-  graphify: { install: ['uv', 'tool', 'install', 'graphifyy'], update: ['uv', 'tool', 'install', 'graphifyy@latest'] },
-  claude: wingetDep('Anthropic.ClaudeCode'),
-  gh: wingetDep('GitHub.cli'),
+  node: { ...wingetDep('OpenJS.NodeJS.LTS'), darwin: brewDep('node') },
+  git: { ...wingetDep('Git.Git'), darwin: brewDep('git') },
+  graphify: { ...UV_GRAPHIFY, darwin: { ...UV_GRAPHIFY } },
+  claude: { ...wingetDep('Anthropic.ClaudeCode'), darwin: brewDep('claude-code', { cask: true }) },
+  gh: { ...wingetDep('GitHub.cli'), darwin: brewDep('gh') },
 });
 
 export const GH_SCOPES = Object.freeze(['repo', 'workflow', 'read:org']);
@@ -29,11 +39,23 @@ export const GH_LOGIN = Object.freeze(['gh', 'auth', 'login', '--web', '--git-pr
 export const GH_SETUP_GIT = Object.freeze(['gh', 'auth', 'setup-git']);
 // graphify installs through uv, which a fresh PC does not have.
 export const UV_INSTALL = Object.freeze(winget('install', 'astral-sh.uv'));
+export const UV_INSTALL_DARWIN = Object.freeze(['brew', 'install', 'uv']);
+// macOS ships without Homebrew. The inner line is brew.sh's own; the outer
+// bash only hands it over so the installer keeps the Terminal as its stdin,
+// where it asks for the password.
+export const BREW_INSTALL = Object.freeze(['/bin/bash', '-c', '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"']);
+// Apple Silicon, then Intel: where the Homebrew installer puts brew.
+export const BREW_BINS = Object.freeze(['/opt/homebrew/bin/brew', '/usr/local/bin/brew']);
 
-export function depArgv(name, verb) {
-  const cmd = Object.hasOwn(DEP_COMMANDS, name) ? DEP_COMMANDS[name][verb] : null;
+const isMac = (platform) => platform === 'darwin';
+
+export function depArgv(name, verb, platform = process.platform) {
+  const dep = Object.hasOwn(DEP_COMMANDS, name) ? DEP_COMMANDS[name] : null;
+  const cmd = dep ? (isMac(platform) ? dep.darwin?.[verb] : dep[verb]) : null;
   return cmd ? [...cmd] : null;
 }
+
+export const uvInstallArgv = (platform = process.platform) => [...(isMac(platform) ? UV_INSTALL_DARWIN : UV_INSTALL)];
 
 export function ghRefreshArgv(scopes) {
   const wanted = GH_SCOPES.filter((s) => Array.isArray(scopes) && scopes.includes(s));
@@ -44,7 +66,8 @@ const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 export function isAllowedVisibleArgv(argv) {
   if (!Array.isArray(argv) || !argv.every((a) => typeof a === 'string')) return false;
-  const fixed = [CLAUDE_LOGIN, GH_LOGIN, GH_SETUP_GIT, UV_INSTALL, ...Object.values(DEP_COMMANDS).flatMap((d) => [d.install, d.update])];
+  const fixed = [CLAUDE_LOGIN, GH_LOGIN, GH_SETUP_GIT, UV_INSTALL, UV_INSTALL_DARWIN, BREW_INSTALL,
+    ...Object.values(DEP_COMMANDS).flatMap((d) => [d.install, d.update, d.darwin.install, d.darwin.update])];
   if (fixed.some((f) => same(f, argv))) return true;
   if (argv.length === 5 && same(argv.slice(0, 4), ['gh', 'auth', 'refresh', '--scopes'])) {
     const given = argv[4].split(',');
@@ -87,10 +110,47 @@ export function visibleSpawn(argv, { env = process.env, exists = fs.existsSync }
   };
 }
 
-export function runVisible(argv, { spawnImpl = spawn, platform = process.platform, env = process.env, exists = fs.existsSync } = {}) {
+// Copies of the quoting behind the kernel's darwin nativeTerminalRecipe
+// (server/lib/orchestration/editor-targets.js).
+function appleScriptQuote(s) {
+  const str = String(s);
+  if (/[\r\n]/.test(str)) throw new Error('appleScriptQuote: refuses a newline or carriage-return');
+  return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+const shSingleQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+// The kernel's Terminal recipe (`tell application "Terminal" to do script`),
+// made to wait: do script returns at once, so the tab is polled until its
+// command ends, and the exit code comes back through statusFile. The window
+// stays open so the user can read it. A brew the wizard just installed is not
+// on the login shell's PATH until the user edits their profile, so brew's two
+// homes go first.
+export function darwinVisibleSpawn(argv, { statusFile, env = process.env }) {
+  const line = argv.map(shSingleQuote).join(' ');
+  const sh = `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; ${line}; printf '%s' "$?" > ${shSingleQuote(statusFile)}`;
+  const lines = ['tell application "Terminal"', 'activate', `set t to do script "${appleScriptQuote(sh)}"`, 'delay 1',
+    'try', 'repeat while busy of t', 'delay 1', 'end repeat', 'end try', 'end tell'];
+  return { file: 'osascript', args: lines.flatMap((l) => ['-e', l]), options: { stdio: 'ignore', shell: false, env: { ...env } } };
+}
+
+async function runDarwinVisible(argv, { spawnImpl, env, tmpDir, fsImpl }) {
+  const statusFile = path.join(tmpDir, `glmps-setup-${randomUUID()}.status`);
+  const r = await waitExit(spawnImpl, darwinVisibleSpawn(argv, { statusFile, env }));
+  if (r.error) return r;
+  let text = null;
+  try { text = fsImpl.readFileSync(statusFile, 'utf8').trim(); } catch { /* the window was closed before the command ended */ }
+  try { fsImpl.rmSync(statusFile, { force: true }); } catch { /* best effort */ }
+  return text !== null && /^\d+$/.test(text) ? { code: Number(text) } : { code: null, error: 'terminal-closed' };
+}
+
+export function runVisible(argv, { spawnImpl = spawn, platform = process.platform, env = process.env, exists = fs.existsSync, tmpDir = os.tmpdir(), fsImpl = fs } = {}) {
   if (!isAllowedVisibleArgv(argv)) return Promise.resolve({ code: null, error: 'command-not-allowed' });
+  if (isMac(platform)) return runDarwinVisible(argv, { spawnImpl, env, tmpDir, fsImpl });
   if (platform !== 'win32') return Promise.resolve({ code: null, error: 'unsupported-platform' });
-  const r = visibleSpawn(argv, { env, exists });
+  return waitExit(spawnImpl, visibleSpawn(argv, { env, exists }));
+}
+
+function waitExit(spawnImpl, r) {
   return new Promise((resolve) => {
     let child;
     try { child = spawnImpl(r.file, r.args, r.options); } catch (e) { resolve({ code: null, error: e.message }); return; }
@@ -182,8 +242,8 @@ export function mergePathEntries({ current = '', user = '', machine = '', env = 
   return out.join(';');
 }
 
-const defaultReg = (argv) => {
-  const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', windowsHide: true, shell: false });
+const defaultReg = (argv, extra = {}) => {
+  const r = spawnSync(argv[0], argv.slice(1), { encoding: 'utf8', windowsHide: true, shell: false, ...extra });
   return { status: r.status ?? 1, stdout: r.stdout ?? '' };
 };
 
@@ -196,6 +256,31 @@ export async function refreshPathFromRegistry({ run = defaultReg, env = process.
   const read = async (key) => { try { const r = await run(['reg', 'query', key, '/v', 'Path']); return r?.status === 0 ? regPath(r.stdout) : ''; } catch { return ''; } };
   const current = env.Path ?? env.PATH ?? '';
   return mergePathEntries({ current, user: await read(HKCU), machine: await read(HKLM), env });
+}
+
+// A profile that waits on input must not hang the wizard.
+const defaultShell = (argv) => defaultReg(argv, { timeout: 15_000, stdio: ['ignore', 'pipe', 'ignore'] });
+
+// A Mac app started from Finder or the Dock gets launchd's bare PATH, not the
+// user's. A login shell reads their profile; Homebrew's own bin dirs and
+// ~/.local/bin (uv tools, the native Claude installer) are added when present,
+// because a fresh Homebrew is not in the profile until the user adds it.
+// Fail open: a shell that does not answer adds nothing.
+export async function refreshPathFromLoginShell({ run = defaultShell, env = process.env, exists = fs.existsSync, home = os.homedir() } = {}) {
+  const shell = typeof env.SHELL === 'string' && env.SHELL.startsWith('/') ? env.SHELL : '/bin/zsh';
+  let login = '';
+  try { const r = await run([shell, '-l', '-c', 'printf %s "$PATH"']); if (r?.status === 0) login = String(r.stdout ?? '').trim(); } catch { /* adds nothing */ }
+  const extra = ['/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', home ? path.posix.join(home, '.local', 'bin') : null].filter((d) => d && exists(d));
+  const seen = new Set();
+  const out = [];
+  for (const raw of [String(env.PATH ?? ''), login, extra.join(':')].flatMap((p) => p.split(':'))) {
+    const entry = raw.trim();
+    const key = entry.replace(/\/+$/, '');
+    if (!entry || seen.has(key)) continue;
+    seen.add(key);
+    out.push(entry);
+  }
+  return out.join(':');
 }
 
 const ERROR_TEXT = {
@@ -232,21 +317,36 @@ const exitMessage = (what, r) => (r.error ? `${what} could not start (${r.error}
 // restartKernel, log, fsImpl.
 export function createSetupHandlers(ctx) {
   const { visible = runVisible, kernelScript = runKernelScript, refreshPath = async () => {}, kernel, userData, stateDirOverride = null, kernelStateDir = null,
-    getStatus = () => ({}), restartKernel = async () => ({ ok: false, message: 'not available' }), log = () => {}, fsImpl = fs } = ctx;
+    getStatus = () => ({}), restartKernel = async () => ({ ok: false, message: 'not available' }), log = () => {}, fsImpl = fs,
+    platform = process.platform, brewPresent = () => BREW_BINS.some((b) => fs.existsSync(b)) } = ctx;
   const noKernel = { ok: false, message: 'This install has no local GLMPS kernel to run that. Use the tray menu on the machine that runs it.' };
   // Every script resolves the state dir the same way, or one writes where another does not read.
   const stateEnv = stateDirOverride ? { GLMPS_STATE_DIR: stateDirOverride } : {};
   const script = (name, { env, ...opts } = {}) => kernelScript({ node: kernel.node, kernelDir: kernel.kernelDir, script: name, ...opts, env: { ...env, ...stateEnv } });
 
+  // Every Mac recipe but graphify's update goes through brew, so a missing
+  // brew is installed first, once, in its own Terminal.
+  async function ensureBrew() {
+    if (brewPresent()) return null;
+    log('info', 'setup: installing Homebrew');
+    const r = await visible([...BREW_INSTALL]);
+    await refreshPath();
+    return brewPresent() ? null : `Homebrew (${r.error ?? `exit ${r.code}`})`;
+  }
+
   async function installAll(verb, names) {
     const failed = [];
-    for (const name of names) {
-      const argv = depArgv(name, verb);
-      if (!argv) continue;
+    const work = names.map((name) => [name, depArgv(name, verb, platform)]).filter(([, argv]) => argv);
+    const needsBrew = isMac(platform) && work.some(([name, argv]) => argv[0] === 'brew' || (name === 'graphify' && verb === 'install'));
+    if (needsBrew) {
+      const brewFailed = await ensureBrew();
+      if (brewFailed) return [brewFailed, ...work.map(([name]) => `${name} (needs Homebrew)`)];
+    }
+    for (const [name, argv] of work) {
       log('info', 'setup: dependency command', { name, verb });
       if (name === 'graphify' && verb === 'install') {
-        // winget exits non-zero when uv is already installed; the graphify run below is the real check.
-        await visible([...UV_INSTALL]);
+        // The package manager exits non-zero when uv is already installed; the graphify run below is the real check.
+        await visible(uvInstallArgv(platform));
         await refreshPath();
       }
       const r = await visible(argv);

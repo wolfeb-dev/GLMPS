@@ -1,8 +1,8 @@
 // Where the kernel is, where its logs are, and which service to start.
 // GLMPS 2.0 identity: the GLMPS2 service on port 8123 with its state in
-// ~/.glmps2, or ~/.glmps until the cutover renames it (card
-// glmps-2-0-144; the server's own rule is server/lib/state-dir.js, which the
-// shell must not import). Env overrides (GLMPS_KERNEL_URL, GLMPS_SERVICE_NAME,
+// ~/.glmps2, or ~/.glmps when that is the only one that exists (cards
+// glmps-2-0-144, glmps-2-0-272; the server's own rule is server/lib/state-dir.js
+// homeStateDir, which the shell must not import and must agree with). Env overrides (GLMPS_KERNEL_URL, GLMPS_SERVICE_NAME,
 // GLMPS_STATE_DIR) are unchanged.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -39,9 +39,9 @@ export function resolveKernelUrl({ env = process.env, settings = {} } = {}) {
 export function resolveStateDir({ env = process.env, settings = {}, homedir, exists = fs.existsSync }) {
   if (env.GLMPS_STATE_DIR || settings.stateDir) return env.GLMPS_STATE_DIR || settings.stateDir;
   const next = path.join(homedir, STATE_DIR_NAME);
-  let present = false;
-  try { present = exists(next) === true; } catch { present = false; }
-  return present ? next : path.join(homedir, LEGACY_STATE_DIR_NAME);
+  const legacy = path.join(homedir, LEGACY_STATE_DIR_NAME);
+  const present = (p) => { try { return exists(p) === true; } catch { return false; } };
+  return !present(next) && present(legacy) ? legacy : next;
 }
 
 // The shell's own source for the worktrees root the gitops allowlist pins every

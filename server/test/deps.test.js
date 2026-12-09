@@ -1,7 +1,7 @@
 // server/test/deps.test.js
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DEP_MANIFEST, checkDep, checkDeps, planDeps, planToTsv, compareVersions, latestVersions, probeArgv } from '../lib/chassis/deps.js';
+import { DEP_MANIFEST, checkDep, checkDeps, depCommand, planDeps, planToTsv, compareVersions, latestVersions, probeArgv } from '../lib/chassis/deps.js';
 
 const WIN_ENV = { PATH: 'C:\\Tools;C:\\Users\\u\\AppData\\Roaming\\npm', PATHEXT: '.COM;.EXE;.BAT;.CMD', SystemRoot: 'C:\\Windows' };
 
@@ -56,6 +56,48 @@ test('every setup dependency carries verified install and update commands', () =
   assert.deepEqual(byName.git.update, winget('Git.Git', 'upgrade'));
   assert.deepEqual(byName.graphify.install, ['uv', 'tool', 'install', 'graphifyy']);
   assert.deepEqual(byName.graphify.update, ['uv', 'tool', 'install', 'graphifyy@latest']);
+});
+
+test('darwin: every setup dependency has a Homebrew install and upgrade beside its winget one', () => {
+  const byName = Object.fromEntries(DEP_MANIFEST.map(d => [d.name, d]));
+  assert.deepEqual(byName.node.darwin, { install: ['brew', 'install', 'node'], update: ['brew', 'upgrade', 'node'] });
+  assert.deepEqual(byName.git.darwin, { install: ['brew', 'install', 'git'], update: ['brew', 'upgrade', 'git'] });
+  assert.deepEqual(byName.gh.darwin, { install: ['brew', 'install', 'gh'], update: ['brew', 'upgrade', 'gh'] });
+  // code.claude.com/docs/en/setup, Homebrew tab: the stable-channel cask.
+  assert.deepEqual(byName.claude.darwin, { install: ['brew', 'install', '--cask', 'claude-code'], update: ['brew', 'upgrade', '--cask', 'claude-code'] });
+  assert.deepEqual(byName.graphify.darwin, { install: ['uv', 'tool', 'install', 'graphifyy'], update: ['uv', 'tool', 'install', 'graphifyy@latest'] });
+  for (const d of DEP_MANIFEST) {
+    assert.deepEqual(depCommand(d, 'install', 'win32'), d.install, d.name);
+    assert.deepEqual(depCommand(d, 'install', 'darwin'), d.darwin.install, d.name);
+  }
+  assert.deepEqual(depCommand(byName.git, 'install', 'linux'), byName.git.install);
+});
+
+test('darwin: planDeps hands out the Homebrew commands', () => {
+  const { results } = checkDeps((cmd) => (cmd[0] === 'git' ? { status: 0, stdout: 'git version 2.50.0' } : { status: 127, stdout: '' }));
+  const plan = Object.fromEntries(planDeps(results, { git: '2.52.0' }, { platform: 'darwin' }).map(p => [p.name, p]));
+  assert.deepEqual(plan.claude.command, ['brew', 'install', '--cask', 'claude-code']);
+  assert.deepEqual(plan.git.command, ['brew', 'upgrade', 'git']);
+  assert.deepEqual(plan.git.update, ['brew', 'upgrade', 'git']);
+  const win = Object.fromEntries(planDeps(results, {}, { platform: 'win32' }).map(p => [p.name, p]));
+  assert.deepEqual(win.claude.command, DEP_MANIFEST.find(d => d.name === 'claude').install);
+});
+
+test('darwin: latestVersions reads brew info --json=v2 for formulae and casks, never winget', () => {
+  const asked = [];
+  const run = (cmd) => {
+    asked.push(cmd.join(' '));
+    if (cmd.includes('git')) return { status: 0, stdout: JSON.stringify({ formulae: [{ name: 'git', versions: { stable: '2.52.0' } }], casks: [] }) };
+    if (cmd.includes('claude-code')) return { status: 0, stdout: JSON.stringify({ formulae: [], casks: [{ token: 'claude-code', version: '2.1.330' }] }) };
+    if (cmd.includes('gh')) return { status: 0, stdout: 'not json' };
+    return { status: 1, stdout: '' };
+  };
+  assert.deepEqual(latestVersions(run, { platform: 'darwin' }), { git: '2.52.0', claude: '2.1.330' });
+  assert.ok(asked.includes('brew info --json=v2 --formula git'));
+  assert.ok(asked.includes('brew info --json=v2 --cask claude-code'));
+  assert.ok(asked.every((a) => a.startsWith('brew info ')));
+  assert.equal(asked.some((a) => a.includes('graphify')), false);
+  assert.deepEqual(latestVersions(() => { throw new Error('no brew'); }, { platform: 'darwin' }), {});
 });
 
 test('compareVersions orders dotted numbers and treats git-for-windows and winget spellings as equal', () => {

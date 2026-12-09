@@ -533,3 +533,19 @@ test('stageCompanion stops the stage when the build or the package step breaks',
   assert.throws(() => stageCompanion({ repoRoot: f.repoRoot, outDir: f.outDir, run: () => {} }), /produced no package/);
   fs.rmSync(f.tmp, { recursive: true, force: true });
 });
+
+// Card glmps-2-0-267: the in-app kernel host looks for node on macOS, so a
+// Mac stage names the binary to match.
+test('a darwin stage names the bundled binary node, not node.exe', () => {
+  const f = fixture();
+  try {
+    stage(f, { platform: 'darwin' });
+    assert.ok(fs.existsSync(path.join(f.out, 'node')));
+    assert.equal(fs.existsSync(path.join(f.out, 'node.exe')), false);
+  } finally { fs.rmSync(f.tmp, { recursive: true, force: true }); }
+});
+
+test('stage-kernel.mjs stages for the platform it runs on', () => {
+  const text = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'scripts', 'stage-kernel.mjs'), 'utf8');
+  assert.match(text, /nodeExe: process\.execPath, nodeVersion: process\.version, platform: process\.platform,/);
+});

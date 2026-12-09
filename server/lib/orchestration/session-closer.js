@@ -9,6 +9,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { posixTreeOf } from '../process-tree.js';
 
 // When a session last wrote anything: its transcript, or a helper (subagent)
 // transcript in <transcript without .jsonl>/subagents/. A session waiting on
@@ -29,7 +30,10 @@ export function lastWriteWithHelpers(transcriptPath) {
 
 const PROMPT_RE = /[\\/]runner[\\/]([a-z0-9][a-z0-9-]*)\.prompt\.md/i;
 const SESSION_RE = /--(?:session-id|resume)[ =]"?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i;
-const LAUNCHERS = new Set(['sh.exe', 'bash.exe', 'cmd.exe']);
+// Names compare without a directory or .exe, so one set serves Windows
+// (claude.exe, sh.exe) and macOS (~/.local/bin/claude, /bin/zsh).
+const LAUNCHERS = new Set(['sh', 'bash', 'cmd', 'zsh']);
+const imageName = (n) => String(n ?? '').split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');
 const QUERY = "Get-CimInstance Win32_Process -Filter \"Name='claude.exe' OR Name='sh.exe' OR Name='bash.exe' OR Name='cmd.exe'\" | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress";
 
 export function sessionIdOf(commandLine) {
@@ -49,12 +53,12 @@ export function planSessions(procs) {
   const byPid = new Map(procs.map((p) => [p.ProcessId, p]));
   const out = [];
   for (const p of procs) {
-    if (String(p.Name).toLowerCase() !== 'claude.exe') continue;
+    if (imageName(p.Name) !== 'claude') continue;
     const ticketId = promptTicketOf(p.CommandLine);
     if (!ticketId) continue;
     let root = p;
     for (let up = byPid.get(root.ParentProcessId), hops = 0; up && hops < 4; up = byPid.get(up.ParentProcessId), hops++) {
-      if (!LAUNCHERS.has(String(up.Name).toLowerCase()) || promptTicketOf(up.CommandLine) !== ticketId) break;
+      if (!LAUNCHERS.has(imageName(up.Name)) ||promptTicketOf(up.CommandLine) !== ticketId) break;
       root = up;
     }
     out.push({ ticketId, sessionId: sessionIdOf(p.CommandLine), pid: p.ProcessId, rootPid: root.ProcessId });
@@ -68,19 +72,54 @@ const run = (execFileImpl, file, args, timeoutMs) => new Promise((resolve) => {
   });
 });
 
-export function createSessionCloser({ execFileImpl = execFile, platform = process.platform, timeoutMs = 20_000 } = {}) {
+const listFailed = (r) => new Error(`process list failed: ${r.err.message}${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ''}`);
+
+// comm (which may hold spaces) and args come from two ps calls joined by pid,
+// since one line cannot carry two free-text columns unambiguously.
+async function listPosix(execFileImpl, timeoutMs) {
+  const names = await run(execFileImpl, 'ps', ['-A', '-ww', '-o', 'pid=,ppid=,comm='], timeoutMs);
+  if (names.err) throw listFailed(names);
+  const procs = new Map();
+  for (const line of names.stdout.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/.exec(line);
+    if (m) procs.set(Number(m[1]), { ProcessId: Number(m[1]), ParentProcessId: Number(m[2]), Name: m[3], CommandLine: '' });
+  }
+  if (!procs.size) return [];
+  const args = await run(execFileImpl, 'ps', ['-A', '-ww', '-o', 'pid=,args='], timeoutMs);
+  if (args.err) throw listFailed(args);
+  for (const line of args.stdout.split(/\r?\n/)) {
+    const m = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    const p = m && procs.get(Number(m[1]));
+    if (p) p.CommandLine = m[2];
+  }
+  return planSessions([...procs.values()]);
+}
+
+// A session the runner launched is not the kernel's child, so it has no group
+// of its own to signal: its tree is read from ps and killed leaf first.
+async function closePosix(rootPid, execFileImpl, killImpl, timeoutMs) {
+  const r = await run(execFileImpl, 'ps', ['-A', '-o', 'pid=,ppid='], timeoutMs);
+  if (r.err) return { ok: false, error: (r.stderr || r.err.message).trim().slice(0, 200) };
+  for (const pid of posixTreeOf(r.stdout, rootPid)) {
+    try { killImpl(pid, 'SIGKILL'); }
+    catch (e) { if (e?.code !== 'ESRCH') return { ok: false, error: String(e.message).slice(0, 200) }; }
+  }
+  return { ok: true };
+}
+
+export function createSessionCloser({ execFileImpl = execFile, platform = process.platform, timeoutMs = 20_000, killImpl = (pid, sig) => process.kill(pid, sig) } = {}) {
   async function list() {
-    if (platform !== 'win32') return [];
+    if (platform !== 'win32') return listPosix(execFileImpl, timeoutMs);
     const r = await run(execFileImpl, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', QUERY], timeoutMs);
-    if (r.err) throw new Error(`process list failed: ${r.err.message}${r.stderr ? `: ${r.stderr.trim().slice(0, 200)}` : ''}`);
+    if (r.err) throw listFailed(r);
     const text = r.stdout.trim();
     if (!text) return [];
     const parsed = JSON.parse(text);
     return planSessions(Array.isArray(parsed) ? parsed : [parsed]);
   }
   async function close({ rootPid }) {
-    if (platform !== 'win32') return { ok: false, error: 'not supported on this platform' };
     if (!Number.isInteger(rootPid) || rootPid <= 0) return { ok: false, error: `bad pid: ${rootPid}` };
+    if (platform !== 'win32') return closePosix(rootPid, execFileImpl, killImpl, timeoutMs);
     const r = await run(execFileImpl, 'taskkill.exe', ['/PID', String(rootPid), '/T', '/F'], timeoutMs);
     // 128: the process already exited between the list and the kill.
     if (r.err && r.err.code !== 128) return { ok: false, error: (r.stderr || r.err.message).trim().slice(0, 200) };

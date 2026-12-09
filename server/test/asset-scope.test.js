@@ -151,3 +151,18 @@ test('annotateUnused stamps tier:2 on brain assets', () => {
   assert.equal(out.memory[0].tier, 2);
   assert.equal(out.contextFiles[0].tier, 2);
 });
+
+// macOS/Linux (card glmps-2-0-266): Claude Code turns /Users/x/proj into
+// -Users-x-proj. The label is best effort: a dash inside a folder name reads
+// as a separator, the same ambiguity the Windows form has.
+test('demungeProject turns a posix project key back into an absolute path label', () => {
+  assert.equal(demungeProject('-Users-op-proj'), '/Users/op/proj');
+  assert.equal(demungeProject('-'), '/');
+  assert.equal(demungeProject('D--my-project'), 'D:\\my-project');
+});
+
+test('a darwin session project key marks its own memory applicable', () => {
+  const out = annotateUnused({ memory: [{ name: 'm', project: '-Users-op-proj' }] }, '-Users-op-proj', '/Users/op/proj');
+  assert.equal(out.memory[0].applicable, true);
+  assert.equal(out.memory[0].location, '/Users/op/proj');
+});

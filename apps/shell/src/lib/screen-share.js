@@ -62,14 +62,16 @@ export function withTimeout(promise, ms, message) {
 // participant too, so it is only ever offered when the web content actually
 // asked for an audio stream (`request.audioRequested`, session.md), and only
 // where Electron documents loopback support (session.md: `audio: 'loopback'`
-// "is currently only supported on Windows").
+// "is currently only supported on Windows"). Rechecked against Electron
+// 44.4.5's typings for the Mac build (card glmps-2-0-267): still Windows-only,
+// so a share from macOS is video only.
 export function offerSystemAudio({ platform, audioRequested }) {
   return platform === 'win32' && Boolean(audioRequested);
 }
 
 // `includeAudio` requests Windows' system-audio loopback (session.md: a
 // string `audio` of 'loopback' captures system audio and "is currently only
-// supported on Windows"; this shell only ships for Windows). Plain
+// supported on Windows"; offerSystemAudio never asks for it elsewhere). Plain
 // 'loopback', not 'loopbackWithMute': the point is to carry the shared
 // screen's sound into the huddle, not to silence it for the presenter.
 export function displayMediaCallbackArgs({ sourceId, sources, includeAudio }) {

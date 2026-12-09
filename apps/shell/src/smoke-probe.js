@@ -40,7 +40,9 @@ export function createSmokeProbe({ file }) {
         check('with the kernel down, the supervisor reports the service as not installed', offlineShown, shellWin.state().supervisor);
         check('the offline page covers the dashboard pane (never blank)', shellWin.state().offlineVisible === true);
         const headline = await shellWin.views.offline.webContents.executeJavaScript('document.querySelector("h1").textContent');
-        check('the offline page says the service is not installed', headline === 'The GLMPS_SMOKE_NO_SUCH_SERVICE service is not installed', headline);
+        // A Mac has no kernel service (D2), so its copy never names one.
+        const expectedHeadline = process.platform === 'darwin' ? 'The GLMPS 2.0 kernel is offline' : 'The GLMPS_SMOKE_NO_SUCH_SERVICE service is not installed';
+        check('the offline page says the service is not installed', headline === expectedHeadline, headline);
         check('the offline page has no node integration', await shellWin.views.offline.webContents.executeJavaScript('typeof require === "undefined"') === true);
         // the window title comes from statusView, not a
         // hardcoded literal - checked here against an exact, deterministic string

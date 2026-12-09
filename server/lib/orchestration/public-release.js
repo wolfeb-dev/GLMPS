@@ -119,9 +119,18 @@ export function failureText(version, reason) {
  * The stateful seam server.js wires. Every dependency is injected.
  * runRegistered/requestApproval are the approvals module's; postMain(channel, text) posts a top-level message.
  */
-export function createPublicRelease({ stateDir, getGreens, runRegistered, requestApproval, mainChannel, postMain, requestStatus = () => null, now = Date.now, reportMiss = () => {} }) {
+export function createPublicRelease({ stateDir, getGreens, runRegistered, requestApproval, mainChannel, postMain, releasesChannel = null, requestStatus = () => null, now = Date.now, reportMiss = () => {} }) {
   const load = () => readState(stateDir);
   const save = (s) => writeJson(stateDir, 'state.json', s);
+
+  // Card glmps-2-0-259: the standing releases channel, else the main channel.
+  async function releaseChannel() {
+    if (releasesChannel) {
+      try { const id = await releasesChannel(); if (id) return id; }
+      catch (e) { reportMiss('public-release', `no releases channel, asking in the main channel: ${e?.message ?? e}`); }
+    }
+    return mainChannel();
+  }
 
   function onRelease(r) {
     save(noteRelease(load(), r, now()));
@@ -187,8 +196,8 @@ export function createPublicRelease({ stateDir, getGreens, runRegistered, reques
   }
 
   async function ask(s, prep) {
-    const channel = await mainChannel();
-    if (!channel) { reportMiss('public-release', 'no main Slack channel to ask in'); return { ok: false, reason: 'no-main-channel' }; }
+    const channel = await releaseChannel();
+    if (!channel) { reportMiss('public-release', 'no releases or main Slack channel to ask in'); return { ok: false, reason: 'no-main-channel' }; }
     const r = await requestApproval({ action: 'publish-public', channel, detail: requestDetail(prep), bind: { version: prep.version, sha: prep.sha } });
     if (!r?.ok) { reportMiss('public-release', `publish request refused: ${r?.reason}`); return { ok: false, reason: r?.reason ?? 'request failed' }; }
     writeJson(stateDir, 'publish-job.json', { version: prep.version, sha: prep.sha, requestId: r.id, lastPublic: prep.lastPublic ?? null });
@@ -204,15 +213,22 @@ export function createPublicRelease({ stateDir, getGreens, runRegistered, reques
     const passed = ok && matches && prep.ok === true;
     save({ ...s, prepare: { ...s.prepare, finished: { ok: passed, ts: now(), reason: passed ? null : (matches ? prep.reason : null) ?? result?.error ?? 'no prepare result for this version' } } });
     if (passed) { await ask(load(), prep); return; }
-    const channel = await mainChannel();
+    const channel = await releaseChannel();
     const reason = (matches && prep.reason) || result?.error || 'no prepare result for this version';
     if (channel) await postMain(channel, failureText(s.prepare.version, reason));
-    else reportMiss('public-release', `prepare failed with no main channel to report in: ${reason}`);
+    else reportMiss('public-release', `prepare failed with no releases or main channel to report in: ${reason}`);
   }
 
-  function publishFinished({ ok }) {
+  // A failed publish stays on the request so the releases channel can say so
+  // (card glmps-2-0-260); a re-ask writes a fresh request, which clears it. A
+  // failure lands only on its own request: a run left over from before a re-ask
+  // must not mark the fresh, unapproved one failed (batched review glmps-2-0-261).
+  // A success still clears, since that version did publish.
+  function publishFinished({ ok, result, requestId }) {
     const s = load();
-    if (!ok || !s.request) return;
+    if (!s.request) return;
+    if (!ok && requestId && requestId !== s.request.id) return;
+    if (!ok) { save({ ...s, request: { ...s.request, failed: { ts: now(), reason: oneLine(result?.error) || 'the publish run failed' } } }); return; }
     save({ ...s, published: { version: s.request.version, ts: now() }, pending: null, prepare: null, request: null });
   }
 

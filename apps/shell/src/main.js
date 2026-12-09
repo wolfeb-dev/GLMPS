@@ -23,7 +23,9 @@ import { createAgyRunner } from './lib/agy-runner.js';
 import { createGitopsRunner } from './lib/gitops-runner.js';
 import { createEditorRunner } from './lib/editor-runner.js';
 import { closeNotice, hungNotice, offlineView, statusView } from './lib/status-format.js';
-import { shouldReconcileLoginItem } from './lib/login-item.js';
+import { loginStartIsOn, loginStartPlan, shouldReconcileLoginItem } from './lib/login-item.js';
+import { adoptLoginShellPath, appMenuTemplate, canLaunchAtLogin as canLaunchAtLoginOn, canStartKernel, kernelNodeName } from './lib/platform-shell.js';
+import { refreshPathFromLoginShell } from './lib/setup/actions.js';
 import { createLocalSession, installLocalSession } from './lib/local-session.js';
 import { createShellWindow, installPermissionPolicy, registerLocalScheme, ASSETS_DIR, PARTITIONS } from './shell-window.js';
 import { createTray } from './tray.js';
@@ -32,6 +34,7 @@ import { createSmokeProbe } from './smoke-probe.js';
 import { shouldOpenSetup } from './lib/first-run.js';
 import { createSetupWindow } from './setup-window.js';
 import { appUserModelId } from './lib/app-identity.js';
+import { createUpdateChecker } from './lib/update-check.js';
 
 export const APP_ID = 'dev.glmps.shell2';
 const DEV = !app.isPackaged;
@@ -73,9 +76,13 @@ if (refusedSwitch) {
     if (!shellWin) return;
     shellWin.showWindow();
   });
+  // macOS: a click on the Dock icon of a running app (never fires on Windows).
+  app.on('activate', () => shellWin?.showWindow());
 
   app.whenReady().then(async () => {
-    Menu.setApplicationMenu(null);
+    // Windows runs with no menu bar; macOS always has an application menu.
+    const menu = appMenuTemplate({ platform: process.platform, appName: app.name });
+    Menu.setApplicationMenu(menu ? Menu.buildFromTemplate(menu) : null);
     const log = createShellLog({ dir: path.join(userData, 'logs') });
     const notify = (title, body, level = 'warn') => {
       log(level, title, { body });
@@ -98,6 +105,8 @@ if (refusedSwitch) {
     if (settings.kernelCheckout && !checkout) log('warn', 'kernelCheckout is set but not usable; using the bundled kernel if there is one', { kernelCheckout: settings.kernelCheckout, kernelNode: settings.kernelNode });
     const kernelDir = checkout?.kernelDir ?? bundledKernel({ isPackaged: app.isPackaged, platform: process.platform, isLoopback: kernel.isLoopback, resourcesPath: process.resourcesPath });
     const kernelStateDir = resolveStateDir({ env: process.env, settings, homedir: os.homedir() });
+    // Before the kernel host exists, so its first spawn already sees Homebrew tools.
+    await adoptLoginShellPath({ platform: process.platform, env: process.env, refresh: refreshPathFromLoginShell, log });
     const kernelHost = kernelDir
       ? createKernelHost({
           kernelDir, logsDir, port: Number(new URL(kernel.url).port) || 80,
@@ -111,6 +120,12 @@ if (refusedSwitch) {
           log,
         })
       : null;
+    // A kernel the last run left behind after a crash or force quit is this
+    // app's again, so Quit stops it and the tray says the app owns it.
+    if (kernelHost) {
+      const a = kernelHost.adopt({ listening: await tcpAccepts({ kernelUrl: kernel.url }) });
+      if (a.adopted) log('info', 'adopted the in-app kernel a previous run left running', { pid: a.pid });
+    }
     const kernelOwned = () => kernelHost?.owned() ?? false;
     const openLogs = () => shell.openPath(logsDir).then((err) => { if (err) notify('Could not open the logs folder', `${logsDir}: ${err}`); });
     installPermissionPolicy({ log, dashboardOrigin: kernel.origin });
@@ -144,7 +159,12 @@ if (refusedSwitch) {
     // A start line with no exit line before it means the process was killed.
     log('info', 'shell started', { pid: process.pid, version: app.getVersion() });
     let toldAboutTray = false;
-    const canLaunchAtLogin = app.isPackaged && process.platform === 'win32';
+    const canLaunchAtLogin = canLaunchAtLoginOn({ isPackaged: app.isPackaged, platform: process.platform });
+    // Task 9 of spec glmps-2-0-263: a notice, never a silent update, on both platforms.
+    const updates = createUpdateChecker({
+      fetchImpl: (url, opts) => fetch(url, opts), current: app.getVersion(), platform: process.platform, log,
+      onUpdate: (u) => { notify(`GLMPS 2.0 version ${u.version} is available`, 'Open the download page from the tray menu.', 'info'); tray?.refresh(); },
+    });
     const kernelConfigPath = checkout
       ? path.join(checkout.kernelDir, 'config.json')
       : (kernelDir ? path.join(userData, 'kernel', 'config.json') : null);
@@ -159,6 +179,8 @@ if (refusedSwitch) {
         serverMode: sm.enabled,
         canToggleServerMode: canToggleServerMode({ configPath: kernelConfigPath, kernelIsLoopback: kernel.isLoopback }),
         kernelOwned: kernelOwned(),
+        platform: process.platform,
+        update: updates.latest(),
       };
     };
     const updateStatus = (snap) => {
@@ -245,22 +267,31 @@ if (refusedSwitch) {
       // program on the port (the GLMPS Tap on a client machine).
       portConflict: async (h) => (kernelHost && !kernelHost.running() && /^(http-\d+|bad-body)$/.test(h.reason ?? '')
         ? `port-conflict:${await identifyPortHolder({ kernelUrl: kernel.url })}` : null),
-      startService: createKernelStarter({ startService: () => startService({ name: serviceName }), host: kernelHost }),
-      canStart: kernel.isLoopback && process.platform === 'win32',
+      startService: createKernelStarter({ startService: () => startService({ name: serviceName }), host: kernelHost, platform: process.platform }),
+      canStart: canStartKernel({ isLoopback: kernel.isLoopback, platform: process.platform }),
       onChange: (snap) => {
         shellWin.onSupervisor(snap);
         if (snap.state === 'up' || snap.state === 'degraded') { launchRunner?.start(); agyRunner?.start(); gitopsRunner?.start(); editorRunner?.start(); }
         else { launchRunner?.stop(); agyRunner?.stop(); gitopsRunner?.stop(); editorRunner?.stop(); }
       },
       onGiveUp: (snap) => (/^(unresponsive|waiting):/.test(snap.reason ?? '')
-        ? notify('GLMPS 2.0 kernel is not answering', hungNotice({ kernelOwned: kernelOwned() }))
-        : notify('GLMPS 2.0 kernel is offline', offlineView(snap, { kernelUrl: kernel.url, serviceName }).lead)),
+        ? notify('GLMPS 2.0 kernel is not answering', hungNotice({ kernelOwned: kernelOwned(), platform: process.platform }))
+        : notify('GLMPS 2.0 kernel is offline', offlineView(snap, { kernelUrl: kernel.url, serviceName, platform: process.platform }).lead)),
       log,
       ...supervisorOverrides,
     });
     const setLaunchAtLogin = (on) => {
-      // Windows: a Run-key entry named after the AppUserModelId (app.md), started in the tray.
-      app.setLoginItemSettings({ openAtLogin: on, args: ['--hidden'] });
+      // Windows: a Run-key entry named after the AppUserModelId (app.md), started
+      // in the tray. macOS: a LaunchAgent that opens the app with --hidden, so
+      // it starts in the menu bar the same way (card glmps-2-0-269).
+      const plan = loginStartPlan({ platform: process.platform, on, execPath: process.execPath, home: os.homedir() });
+      if (plan.kind === 'electron') app.setLoginItemSettings(plan.settings);
+      else {
+        try {
+          if (plan.content) { fs.mkdirSync(path.dirname(plan.file), { recursive: true }); fs.writeFileSync(plan.file, plan.content); }
+          else fs.rmSync(plan.file, { force: true });
+        } catch (e) { notify('GLMPS 2.0 could not change Run at startup', e.message); return; }
+      }
       writer.update({ launchAtLogin: on });
       tray?.refresh();
     };
@@ -269,7 +300,7 @@ if (refusedSwitch) {
     // way counts as "not now", so it stops opening itself (the tray item still does).
     const stateDirOverride = process.env.GLMPS_STATE_DIR || writer.current().stateDir || null;
     const setupKernel = kernelDir
-      ? { kernelDir, node: checkout?.nodePath ?? path.join(kernelDir, 'node.exe') }
+      ? { kernelDir, node: checkout?.nodePath ?? path.join(kernelDir, kernelNodeName(process.platform)) }
       : DEV ? { kernelDir: path.resolve(app.getAppPath(), '..', '..'), node: 'node' } : null;
     // Restart the kernel so a freshly saved Slack connection is picked up: the
     // app's own kernel directly, else the dashboard's restart route.
@@ -297,6 +328,7 @@ if (refusedSwitch) {
         reload: () => { shellWin.views.slack.webContents.reload(); shellWin.retry(); },
         'open-logs': openLogs,
         'run-setup': () => setupWin.open(),
+        'open-update': () => { const u = updates.latest(); if (u) openExternal(u.url); },
         'toggle-slack': () => { shellWin.runShortcut('toggle-slack'); tray.refresh(); },
         'toggle-close-to-tray': (item) => { writer.update({ closeToTray: item.checked }); tray.refresh(); },
         'toggle-launch-at-login': (item) => setLaunchAtLogin(item.checked),
@@ -318,12 +350,21 @@ if (refusedSwitch) {
     // default, per app.md), which never matches the { args: ['--hidden'] }
     // entry setLaunchAtLogin writes, so it would reconcile - and rewrite the
     // Run-key - on every single startup. executableWillLaunchAtLogin ignores
-    // args entirely.
+    // args entirely; it is Windows-only, so a Mac reads openAtLogin (its login
+    // item has no args to mismatch).
     if (shouldReconcileLoginItem({
       canLaunchAtLogin,
       desired: writer.current().launchAtLogin,
-      current: canLaunchAtLogin ? app.getLoginItemSettings().executableWillLaunchAtLogin : undefined,
+      current: canLaunchAtLogin ? loginStartIsOn({
+        platform: process.platform, current: app.getLoginItemSettings(),
+        agentExists: fs.existsSync(loginStartPlan({ platform: process.platform, on: true, execPath: process.execPath, home: os.homedir() }).file ?? ''),
+      }) : undefined,
     })) setLaunchAtLogin(writer.current().launchAtLogin);
+    // Once shortly after start, then twice a day; never in a smoke run.
+    if (!smoke) {
+      setTimeout(() => updates.check(), 30_000).unref?.();
+      setInterval(() => updates.check(), 12 * 3_600_000).unref?.();
+    }
     // Windows: a shutdown, restart or sign-out.
     shellWin.win.on('session-end', () => noteExit('Windows session ended'));
     shellWin.win.on('close', (e) => {
@@ -333,7 +374,7 @@ if (refusedSwitch) {
       shellWin.win.hide();
       if (!toldAboutTray) {
         toldAboutTray = true;
-        const n = closeNotice({ kernelOwned: kernelOwned() });
+        const n = closeNotice({ kernelOwned: kernelOwned(), platform: process.platform });
         notify(n.title, n.body, 'info');
       }
     });

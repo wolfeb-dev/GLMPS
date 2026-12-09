@@ -103,8 +103,39 @@ test('procStartsOf reads this process start time as a Windows FILETIME', { skip:
   assert.ok(Math.abs(startedMs - expectMs) < 5_000, `FILETIME ${got} -> ${new Date(startedMs).toISOString()}`);
 });
 
-test('procStartsOf reports nothing off Windows, so the registry never vouches there', () => {
-  assert.equal(procStartsOf([process.pid], { platform: 'linux' }).size, 0);
+// Off Windows Claude Code records procStart as `ps -o lstart= -p <pid>` run
+// with LC_ALL=C TZ=UTC (read from the 2.1.3xx CLI), so the probe asks ps the
+// same way and the strings compare directly.
+test('darwin: procStartsOf asks ps for lstart in the C locale at UTC, one call for every pid', async () => {
+  const calls = [];
+  const execFileImpl = (cmd, args, opts, cb) => { calls.push({ cmd, args, opts }); cb(null, '424301 Tue Dec  8 18:22:33 2026\n  424302 Wed Dec  9 01:02:03 2026\n'); };
+  procStartsOf([424301, 424302], { platform: 'darwin', execFileImpl, now: 1 });
+  await procStartsSettled();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, 'ps');
+  assert.deepEqual(calls[0].args, ['-o', 'pid=,lstart=', '-p', '424301,424302']);
+  assert.equal(calls[0].opts.env.LC_ALL, 'C');
+  assert.equal(calls[0].opts.env.TZ, 'UTC');
+  const got = procStartsOf([424301, 424302], { platform: 'darwin', execFileImpl, now: 2 });
+  assert.equal(got.get(424301), 'Tue Dec  8 18:22:33 2026');
+  assert.equal(got.get(424302), 'Wed Dec  9 01:02:03 2026');
+  procStartsOf([], { platform: 'darwin', execFileImpl, now: 3 });
+});
+
+test('darwin: a running Claude session in ~/.claude/sessions is reported live (AC-2)', async () => {
+  const P = registryFixture([{ pid: process.pid, sessionId: 'mac-open', procStart: 'Tue Dec  8 18:22:33 2026' }]);
+  const execFileImpl = (_c, _a, _o, cb) => cb(null, `${process.pid} Tue Dec  8 18:22:33 2026\n`);
+  const procStarts = (pids) => procStartsOf(pids, { platform: 'darwin', execFileImpl });
+  discoverClaudeSessions({ ...P, procStarts });
+  await procStartsSettled();
+  assert.equal(discoverClaudeSessions({ ...P, procStarts }).find((s) => s.id === 'mac-open').live, true);
+  const reused = registryFixture([{ pid: process.pid, sessionId: 'mac-reused', procStart: 'Mon Dec  7 09:00:00 2026' }]);
+  assert.equal(discoverClaudeSessions({ ...reused, procStarts }).find((s) => s.id === 'mac-reused').live, false, 'a reused pid still reads dead');
+  procStartsOf([], { platform: 'darwin', execFileImpl });
+});
+
+test('a platform with no probe (neither Windows nor posix ps) reports nothing', () => {
+  assert.equal(procStartsOf([process.pid], { platform: 'aix-unknown-x', execFileImpl: () => { throw new Error('unreached'); } }).size, 0);
 });
 
 test('procStartsOf never probes synchronously: the read returns from cache and the probe lands later', async () => {

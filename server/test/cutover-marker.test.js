@@ -12,9 +12,18 @@ function scratchHome() { return fs.mkdtempSync(path.join(os.tmpdir(), 'mc-cutove
 test('the marker lives at <home>/.glmps/cutover/active.json', () => {
   const home = scratchHome();
   try {
+    fs.mkdirSync(path.join(home, '.glmps'));
     assert.equal(productionStateDir(home), path.join(home, '.glmps'));
     assert.equal(cutoverDir(path.join(home, '.glmps')), path.join(home, '.glmps', 'cutover'));
     assert.equal(cutoverActiveFile(home), path.join(home, '.glmps', 'cutover', ACTIVE_MARKER_NAME));
+  } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('card glmps-2-0-272: on a fresh home the marker lives under ~/.glmps2', () => {
+  const home = scratchHome();
+  try {
+    assert.equal(productionStateDir(home), path.join(home, '.glmps2'));
+    assert.equal(cutoverActiveFile(home), path.join(home, '.glmps2', 'cutover', ACTIVE_MARKER_NAME));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
 });
 

@@ -59,15 +59,26 @@ test('only service-control.js, launch-runner.js, agy-runner.js, gitops-runner.js
 
 // Card glmps-2-0-runtime-12: the node is the bundled one or the absolute
 // kernelNode from settings (checkoutKernel), never one resolved from PATH.
-test('the kernel host starts only node on the kernel server entry, and taskkill for its own child: never sc.exe, a shell or a command from a record', () => {
+// Card glmps-2-0-267: the node binary is named per platform (node.exe, node)
+// and the tree kill lives in platform-shell.js, handed this file's spawn.
+test('the kernel host starts only node on the kernel server entry, and kills only its own child tree: never sc.exe, a shell or a command from a record', () => {
   const text = fs.readFileSync(path.join(SRC, 'lib', 'kernel-host.js'), 'utf8');
   assert.doesNotMatch(text, /process\.execPath|sc\.exe|shell:\s*true|terminalRecipe|utilityProcess|\bfork\(/);
   const spawned = [...text.matchAll(/\b(?:spawn|spawnImpl)\(\s*([^,]+),/g)].map((m) => m[1].trim()).sort();
-  assert.deepEqual(spawned, ["'taskkill'", 'nodePath']);
-  assert.match(text, /const nodePath = nodeOverride \?\? path\.join\(kernelDir, 'node\.exe'\);/);
+  assert.deepEqual(spawned, ['nodePath']);
+  assert.match(text, /const nodePath = nodeOverride \?\? path\.join\(kernelDir, kernelNodeName\(platform\)\);/);
+  assert.match(text, /killProcessTree\(pid, \{ platform, spawnImpl: spawn, processKill \}\)/);
   assert.match(text, /const entry = path\.join\(kernelDir, 'server', 'server\.js'\);/);
   assert.match(text, /spawnImpl\(nodePath, \[entry\],/);
   assert.match(text, /!path\.isAbsolute\(kernelNode\)/);
+});
+
+test('platform-shell.js spawns nothing but taskkill, and only through the spawnImpl its caller hands it', () => {
+  const text = fs.readFileSync(path.join(SRC, 'lib', 'platform-shell.js'), 'utf8');
+  assert.equal(CHILD_PROCESS_RE.test(text), false);
+  const spawned = [...text.matchAll(/\bspawnImpl\(\s*([^,]+),/g)].map((m) => m[1].trim());
+  assert.deepEqual(spawned, ["'taskkill'"]);
+  assert.match(text, /processKill\(-pid, 'SIGTERM'\)/);
 });
 
 test('main.js only builds a kernel host from checkoutKernel() or bundledKernel(), both null outside a packaged Windows build', () => {
@@ -90,7 +101,11 @@ test('the agy runner starts only agy (and taskkill for its own pid): never node,
   const text = fs.readFileSync(path.join(SRC, 'lib', 'agy-runner.js'), 'utf8');
   assert.doesNotMatch(text, /process\.execPath|['"]node(\.exe)?['"]|sc\.exe|server\.js|shell:\s*true|terminalRecipe/);
   const spawned = [...text.matchAll(/spawn\(\s*'([^']+)'/g), ...text.matchAll(/realSpawn\(\s*'([^']+)'/g)].map((m) => m[1]).sort();
-  assert.deepEqual(spawned, ['agy', 'taskkill']);
+  // Card glmps-2-0-267: the injectable spawnImpl starts only taskkill for the
+  // call's own pid; on macOS the kill is a signal to agy's process group.
+  assert.deepEqual(spawned, ['agy']);
+  assert.deepEqual([...text.matchAll(/spawnImpl\(\s*'([^']+)'/g)].map((m) => m[1]), ['taskkill']);
+  assert.match(text, /processKill\(-child\.pid, 'SIGTERM'\)/);
 });
 
 test('the launch runner opens terminals only: never node, never the kernel, never sc.exe', () => {

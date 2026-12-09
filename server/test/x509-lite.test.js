@@ -5,6 +5,9 @@ import tls from 'node:tls';
 import { createCa, issueServerCert, issueClientCert, hasCriticalNameConstraints, certFingerprint } from '../lib/kernel/x509-lite.js';
 
 const NOW = new Date('2026-11-03T17:00:00Z');
+// A real TLS handshake checks validity against the wall clock, so certs used in
+// one must be issued at the current time, not at the pinned NOW.
+const LIVE = () => new Date();
 
 test('createCa yields a parseable self-signed CA', () => {
   const { certPem, keyPem } = createCa({ cn: 'GLMPS Test CA', days: 3650, now: NOW });
@@ -74,10 +77,10 @@ function handshake(caPem, leaf) {
 }
 
 test('AC-2: the CA is name-constrained to private IPv4 and glmps.internal, enforced in a real TLS handshake', async () => {
-  const caPair = createCa({ cn: 'GLMPS Test CA', days: 3650, now: NOW });
-  const plain = createCa({ cn: 'Unconstrained', days: 3650, now: NOW, permitted: null });
+  const caPair = createCa({ cn: 'GLMPS Test CA', days: 3650, now: LIVE() });
+  const plain = createCa({ cn: 'Unconstrained', days: 3650, now: LIVE(), permitted: null });
   assert.equal(hasCriticalNameConstraints(caPair.certPem), true);
-  const leaf = (ips, dnsNames, ca = caPair) => issueServerCert({ caCertPem: ca.certPem, caKeyPem: ca.keyPem, ips, dnsNames, days: 30, now: NOW });
+  const leaf = (ips, dnsNames, ca = caPair) => issueServerCert({ caCertPem: ca.certPem, caKeyPem: ca.keyPem, ips, dnsNames, days: 30, now: LIVE() });
   for (const [ips, dns] of [[['192.168.1.50'], []], [['10.1.2.3'], []], [['172.20.0.9'], []], [[], ['headscale.glmps.internal']], [['192.168.1.50'], ['glmps.internal']]]) {
     const r = await handshake(caPair.certPem, leaf(ips, dns));
     assert.deepEqual(r, { authorized: true, error: null }, `in scope ${ips} ${dns}`);
@@ -136,10 +139,10 @@ test('certFingerprint matches the SHA-256 Node reports, in lowercase hex', () =>
 });
 
 test('the home CA also permits IPv6 ULA, and a server cert can carry an IPv6 SAN', async () => {
-  const caPair = createCa({ cn: 'GLMPS Test CA', days: 3650, now: NOW });
-  const leaf = issueServerCert({ caCertPem: caPair.certPem, caKeyPem: caPair.keyPem, ips: ['fd12:3456:789a::5'], dnsNames: [], days: 30, now: NOW });
+  const caPair = createCa({ cn: 'GLMPS Test CA', days: 3650, now: LIVE() });
+  const leaf = issueServerCert({ caCertPem: caPair.certPem, caKeyPem: caPair.keyPem, ips: ['fd12:3456:789a::5'], dnsNames: [], days: 30, now: LIVE() });
   assert.equal(new crypto.X509Certificate(leaf.certPem).checkIP('fd12:3456:789a::5'), 'fd12:3456:789a::5');
   assert.deepEqual(await handshake(caPair.certPem, leaf), { authorized: true, error: null });
-  const outside = issueServerCert({ caCertPem: caPair.certPem, caKeyPem: caPair.keyPem, ips: ['2001:db8::1'], dnsNames: [], days: 30, now: NOW });
+  const outside = issueServerCert({ caCertPem: caPair.certPem, caKeyPem: caPair.keyPem, ips: ['2001:db8::1'], dnsNames: [], days: 30, now: LIVE() });
   assert.equal((await handshake(caPair.certPem, outside)).authorized, false);
 });

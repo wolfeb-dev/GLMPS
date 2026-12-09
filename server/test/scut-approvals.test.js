@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  makeApprovals, approvalsConfig, normalizeRegistry, finishedRunNotes, phraseMatches, readLog, logPath, approvalAlerts, REQUEST_TTL_MS, requestText, REFUSAL_TEXT, outcomeText,
+  makeApprovals, approvalsConfig, normalizeRegistry, finishedRunNotes, phraseMatches, normalizeText, readLog, logPath, approvalAlerts, REQUEST_TTL_MS, requestText, REFUSAL_TEXT, outcomeText,
 } from '../lib/scut/approvals.js';
 import { REPO_ROOT, schtasksExe } from '../lib/paths.js';
 import { beginMaintenance, readMaintenance, releaseOrphanedMaintenance } from '../lib/kernel/maintenance.js';
@@ -23,6 +23,7 @@ function setup({ phrase = PHRASE, actions = ACTION, result = { ok: true, exitCod
   const clock = { t: 1_000_000 };
   const posts = [];
   const runs = [];
+  const updates = [];
   let cfg = approvalsConfig({ phrase, actions });
   const a = makeApprovals({
     stateDir,
@@ -30,10 +31,11 @@ function setup({ phrase = PHRASE, actions = ACTION, result = { ok: true, exitCod
     getAllowedUsers: () => [OPERATOR],
     findRoomByTicket: (id) => rooms[id] ?? null,
     post: async (m) => { posts.push(m); return { ts: `post-${posts.length}` }; },
+    update: async (m) => { updates.push(m); return {}; },
     runAction: async (def, opts) => { runs.push({ def, opts }); return result; },
     now: () => clock.t,
   });
-  return { a, stateDir, clock, posts, runs, setConfig: (c) => { cfg = c; } };
+  return { a, stateDir, clock, posts, runs, updates, setConfig: (c) => { cfg = c; } };
 }
 
 const reply = (over = {}) => ({ channel: ROOM.channel, thread_ts: ROOM.thread_ts, user: OPERATOR, fromBot: false, text: PHRASE, ...over });
@@ -74,6 +76,15 @@ test('phrase match ignores case, spacing and mentions; an empty phrase matches n
   assert.equal(phraseMatches(`${PHRASE} please`, PHRASE), false);
   assert.equal(phraseMatches('', ''), false);
   assert.equal(phraseMatches('anything', null), false);
+});
+
+// Card glmps-2-0-253: the operator's phone replies carried a trailing period.
+test('phrase match ignores trailing punctuation, but not extra words or inner changes', () => {
+  for (const tail of ['.', '!', '?', '...', ' .', '!?', ',', ';', ':']) assert.equal(phraseMatches(`${PHRASE}${tail}`, PHRASE), true, JSON.stringify(tail));
+  assert.equal(phraseMatches(`${PHRASE}. please`, PHRASE), false);
+  assert.equal(phraseMatches('fixture phrase. alpha', PHRASE), false);
+  assert.equal(phraseMatches('.', '.'), false, 'a phrase of punctuation only matches nothing');
+  assert.equal(phraseMatches('...', PHRASE), false);
 });
 
 test('a request posts the action, its description and expiry, never the phrase', async () => {
@@ -170,6 +181,23 @@ test('refused: the operator replying something else in a pending thread (logged,
   assert.equal(runs.length, 0);
   assert.equal(refusals(stateDir)[0].reason, 'phrase-mismatch');
   assert.equal(JSON.stringify(readLog(stateDir)).includes('what does this do'), false);
+});
+
+// Card glmps-2-0-259: a "publish-public" reply in the kernel's own request
+// thread got no answer and was filed as a ticket. A ticketless thread holds
+// only the request, so a wrong reply there is answered and kept out of intake.
+test('the operator replying something else in a ticketless request thread is answered there and consumed', async () => {
+  const { a, stateDir, runs, posts } = setup();
+  const r = await a.request({ action: 'test-action', channel: 'CMAIN' });
+  assert.equal(await a.onMessage({ channel: 'CMAIN', thread_ts: r.thread_ts, user: OPERATOR, fromBot: false, text: 'test-action' }), true);
+  assert.equal(runs.length, 0);
+  assert.equal(refusals(stateDir)[0].reason, 'phrase-mismatch');
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].thread_ts, r.thread_ts);
+  assert.match(posts[1].text, /not the approval phrase/);
+  assert.match(posts[1].text, /still open until/);
+  assert.equal(posts[1].text.includes(PHRASE), false);
+  assert.equal(await a.onMessage({ channel: 'CMAIN', thread_ts: r.thread_ts, user: 'USOMEONE', fromBot: false, text: 'hi' }), false, 'not the operator: not an attempt');
 });
 
 test('a non-phrase message outside any pending thread is not an approval attempt', async () => {
@@ -680,4 +708,167 @@ test('a run with a resultFile is handed its absolute path, and onFinished names 
   assert.equal(opts[0].resultFile, join(stateDir, 'public-release', 'r.json'));
   assert.equal(seen[0].action, 'x');
   assert.equal(seen[0].result.error, 'scan failed');
+});
+
+// Card glmps-2-0-259: a one-tap Approve button, for actions that opt in.
+const BUTTON_ACTIONS = {
+  'publish-public': { description: 'publish the mirror', file: '/bin/true', requestTtlMinutes: 1440, buttonApproval: true },
+  'test-action': ACTION['test-action'],
+};
+const tap = (r, over = {}) => ({ user: OPERATOR, channel: 'CREL', message_ts: r.thread_ts, actionId: 'approve', value: r.id, ...over });
+
+test('publish-public ships with button approval and nothing else does', () => {
+  const { registry } = approvalsConfig({});
+  assert.equal(registry['publish-public'].buttonApproval, true);
+  for (const [name, def] of Object.entries(registry)) if (name !== 'publish-public') assert.equal(def.buttonApproval, false, name);
+});
+
+test('a button action posts an Approve button carrying only the request id; others post none', async () => {
+  const { a, posts } = setup({ actions: BUTTON_ACTIONS, rooms: { T1: ROOM } });
+  const r = await a.request({ action: 'publish-public', channel: 'CREL', detail: 'GLMPS v2.2.0' });
+  const actions = posts[0].blocks.find((b) => b.type === 'actions');
+  assert.equal(actions.elements.length, 1);
+  assert.equal(actions.elements[0].action_id, 'approve');
+  assert.equal(actions.elements[0].value, r.id);
+  assert.match(posts[0].text, /GLMPS v2\.2\.0/);
+  assert.match(posts[0].text, /Approve/);
+  assert.equal(posts[0].text.includes(PHRASE), false);
+  await a.request({ action: 'test-action', ticketId: 'T1' });
+  assert.equal(posts[1].blocks, undefined);
+});
+
+test('the operator tapping Approve runs the action once, logs via button and replaces the button', async () => {
+  const { a, stateDir, posts, runs, updates } = setup({ actions: BUTTON_ACTIONS });
+  const r = await a.request({ action: 'publish-public', channel: 'CREL' });
+  assert.equal((await a.onAction(tap(r))).ok, true);
+  await a.settled();
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].def.name, 'publish-public');
+  const approved = readLog(stateDir).find((e) => e.type === 'approved');
+  assert.equal(approved.via, 'button');
+  assert.equal(approved.user, OPERATOR);
+  assert.equal(updates[0].channel, 'CREL');
+  assert.equal(updates[0].ts, r.thread_ts);
+  assert.equal(updates[0].blocks.some((b) => b.type === 'actions'), false);
+  assert.match(updates[0].text, /Approved by <@UOPERATOR>/);
+  assert.equal(updates[0].blocks.length, 1, 'with no tapped message the approval line stands alone');
+  assert.ok(posts.some((p) => p.thread_ts === r.thread_ts && /running/.test(p.text)));
+  const again = await a.onAction(tap(r));
+  assert.equal(again.reason, 'already-used');
+  assert.equal(runs.length, 1);
+  assert.match(posts.at(-1).text, /already approved once/);
+});
+
+test('a phrase approval logs via phrase', async () => {
+  const { a, stateDir } = setup({ actions: BUTTON_ACTIONS });
+  const r = await a.request({ action: 'publish-public', channel: 'CREL' });
+  assert.equal(await a.onMessage({ channel: 'CREL', thread_ts: r.thread_ts, user: OPERATOR, fromBot: false, text: PHRASE }), true);
+  await a.settled();
+  assert.equal(readLog(stateDir).find((e) => e.type === 'approved').via, 'phrase');
+});
+
+test('refused taps: not the operator, expired, unknown request, wrong channel, action without a button', async () => {
+  const { a, runs, clock, posts } = setup({ actions: BUTTON_ACTIONS, rooms: { T1: ROOM } });
+  const r = await a.request({ action: 'publish-public', channel: 'CREL' });
+  assert.equal((await a.onAction(tap(r, { user: 'USOMEONE' }))).reason, 'not-operator');
+  assert.match(posts.at(-1).text, /only the operator/);
+  assert.equal((await a.onAction(tap(r, { user: null }))).reason, 'not-operator');
+  assert.equal((await a.onAction(tap(r, { value: 'apr-nope' }))).reason, 'no-request');
+  assert.equal((await a.onAction(tap(r, { channel: 'COTHER' }))).reason, 'no-request');
+  assert.equal((await a.onAction(tap(r, { actionId: 'other' }))).reason, 'no-request');
+  const t = await a.request({ action: 'test-action', ticketId: 'T1' });
+  assert.equal((await a.onAction({ user: OPERATOR, channel: 'C1', message_ts: 'x', actionId: 'approve', value: t.id })).reason, 'no-button');
+  clock.t += 25 * 3_600_000;
+  assert.equal((await a.onAction(tap(r))).reason, 'expired');
+  assert.equal(runs.length, 0);
+});
+
+// Card glmps-2-0-260: fixes from the batched review of glmps-2-0-259.
+test('a tap keeps the request record and replaces only the button', async () => {
+  const { a, posts, updates } = setup({ actions: BUTTON_ACTIONS });
+  const r = await a.request({ action: 'publish-public', channel: 'CREL', detail: 'GLMPS v2.2.0 (commit bbbbbbb). Changes: - a thing' });
+  const message = { ts: r.thread_ts, text: posts[0].text, blocks: posts[0].blocks };
+  assert.equal((await a.onAction({ ...tap(r), message })).ok, true);
+  await a.settled();
+  const u = updates[0];
+  assert.equal(u.blocks.some((b) => b.type === 'actions'), false);
+  assert.match(u.blocks[0].text.text, /GLMPS v2\.2\.0 \(commit bbbbbbb\)/);
+  assert.match(u.blocks[0].text.text, /tap Approve before/);
+  assert.match(u.blocks.at(-1).text.text, /Approved by <@UOPERATOR>/);
+  assert.match(u.text, /GLMPS v2\.2\.0/);
+  assert.match(u.text, /Approved by <@UOPERATOR>/);
+});
+
+test('repeated refused taps by one person post once; each is still logged', async () => {
+  const { a, stateDir, posts } = setup({ actions: BUTTON_ACTIONS });
+  const r = await a.request({ action: 'publish-public', channel: 'CREL' });
+  const before = posts.length;
+  for (let i = 0; i < 5; i++) assert.equal((await a.onAction(tap(r, { user: 'USOMEONE' }))).reason, 'not-operator');
+  assert.equal(posts.length - before, 1);
+  await a.onAction(tap(r, { user: 'UOTHER' }));
+  assert.equal(posts.length - before, 2, 'a different tapper gets their own answer');
+  assert.equal(refusals(stateDir).filter((e) => e.via === 'button').length, 6);
+});
+
+test('statusOf finds a request however many approvals follow it', async () => {
+  const { a, clock } = setup({ actions: BUTTON_ACTIONS });
+  const r = await a.request({ action: 'publish-public', channel: 'CREL' });
+  for (let i = 0; i < 60; i++) { clock.t += 1000; await a.runRegistered({ action: 'test-action', trigger: 'x' }); clock.t += 31 * 60_000; }
+  await a.settled();
+  assert.equal(a.view().requests.some((q) => q.id === r.id), false, 'the view is capped');
+  assert.equal(a.statusOf(r.id), 'expired');
+  assert.equal(a.statusOf('apr-nope'), null);
+});
+
+test('in a channel with its own door, a non-phrase reply under a pending request is not consumed; the phrase still approves', async () => {
+  const { a, posts, runs } = setup({ actions: BUTTON_ACTIONS });
+  const r = await a.request({ action: 'publish-public', channel: 'CREL' });
+  const before = posts.length;
+  assert.equal(await a.onMessage({ channel: 'CREL', thread_ts: r.thread_ts, user: OPERATOR, fromBot: false, text: 'what is in it?', ownDoor: true }), false);
+  assert.equal(posts.length, before, 'no phrase-mismatch notice');
+  assert.equal(await a.onMessage({ channel: 'CREL', thread_ts: r.thread_ts, user: OPERATOR, fromBot: false, text: 'what is in it?' }), true, 'elsewhere a ticketless thread still consumes it');
+  assert.equal(await a.onMessage({ channel: 'CREL', thread_ts: r.thread_ts, user: OPERATOR, fromBot: false, text: PHRASE, ownDoor: true }), true);
+  await a.settled();
+  assert.equal(runs.length, 1);
+});
+
+// Batched review glmps-2-0-261: every channel message is matched, so a long run
+// of spaces or punctuation that does not end the text must not stall the loop.
+test('phrase match stays fast on a long run of spaces or punctuation', () => {
+  for (const text of [' '.repeat(40_000) + 'x', '. '.repeat(20_000) + 'x', '.'.repeat(40_000)]) {
+    const t0 = performance.now();
+    assert.equal(phraseMatches(text, PHRASE), false);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 50, `matching took ${Math.round(ms)} ms`);
+  }
+  assert.equal(phraseMatches(`${PHRASE}. `, PHRASE), true, 'trailing punctuation is still dropped');
+  assert.equal(phraseMatches(`${PHRASE}!?`, PHRASE), true);
+});
+
+// Batched review glmps-2-0-265: the length cap keeps the inputs above away from
+// the normalizer, so the linear trailing strip is pinned directly. A backtracking
+// /[\s.!?,;:]+$/ takes seconds on these.
+test('trailing-punctuation strip is linear on a long run that does not end the text', () => {
+  for (const text of ['.'.repeat(40_000) + 'x', '. '.repeat(20_000) + 'x', '!?'.repeat(20_000) + 'x']) {
+    const t0 = performance.now();
+    assert.equal(normalizeText(text).endsWith('x'), true);
+    const ms = performance.now() - t0;
+    assert.ok(ms < 50, `normalizing took ${Math.round(ms)} ms`);
+  }
+  assert.equal(normalizeText('Ship It. '), 'ship it');
+});
+
+test('a finished run names its request, so a stale run cannot touch a newer one', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'approvals-'));
+  const seen = [];
+  const a = makeApprovals({
+    stateDir, getConfig: () => approvalsConfig({ phrase: PHRASE, actions: ACTION }), getAllowedUsers: () => [OPERATOR],
+    findRoomByTicket: () => null, post: async () => ({}),
+    runAction: async () => ({ ok: false, exitCode: 1, error: 'boom', health: null }),
+    onFinished: (r) => seen.push(r), now: () => 1_000_000,
+  });
+  const started = await a.runRegistered({ action: 'test-action', ticketId: 'HEADLESS', trigger: 'merge-queue' });
+  await a.settled();
+  assert.ok(started.id);
+  assert.equal(seen[0].requestId, started.id);
 });

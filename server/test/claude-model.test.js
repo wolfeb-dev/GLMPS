@@ -344,3 +344,12 @@ test('runClaude strips ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN from the child
     if (saved.t === undefined) delete process.env.ANTHROPIC_AUTH_TOKEN; else process.env.ANTHROPIC_AUTH_TOKEN = saved.t;
   }
 });
+
+test('darwin: claude is spawned as a process-group leader without a shell; win32 keeps its shell and no group', async () => {
+  for (const [platform, detached] of [['darwin', true], ['win32', undefined]]) {
+    const f = fakeSpawn({ stdout: JSON.stringify({ result: 'OK', is_error: false }) });
+    await runClaude({ model: 'haiku', system: 'S', prompt: 'P', spawnImpl: f.impl, tmpDir: os.tmpdir(), platform, env: RUNNER_ON });
+    assert.equal(f.calls[0].opts.detached, detached, platform);
+    assert.equal(f.calls[0].opts.shell, platform === 'win32', platform);
+  }
+});

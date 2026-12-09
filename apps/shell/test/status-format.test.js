@@ -251,3 +251,64 @@ test('a stale embedded-missing start does not outrank a later port conflict: tra
   assert.equal(statusView(gaveUp, { now: NOW }).menuStatus, 'Kernel files missing, reinstall GLMPS 2.0');
   assert.equal(offlineView(gaveUp, { kernelUrl: K }).headline, 'The GLMPS 2.0 kernel files are missing');
 });
+
+// Card glmps-2-0-267 (spec glmps-2-0-263 task 5, D2): a Mac has no kernel
+// service, so no Mac text names sc.exe, a service or PowerShell.
+const NO_WINDOWS_TEXT = /sc\.exe|service|PowerShell|findstr|Windows|resources\\/i;
+const macText = (v) => [v.headline, v.lead, v.hint, v.command].filter(Boolean).join(' | ');
+
+test('darwin: every offline state is free of service, sc.exe and Windows text', () => {
+  const states = [
+    snap({ state: 'starting', attempts: 2 }),
+    snap({ state: 'starting', attempts: 1, lastStart: { ok: false, code: null, reason: 'embedded-missing' } }),
+    snap({ state: 'offline', reason: 'gave-up:embedded-spawn-failed', lastStart: { ok: false, code: null, reason: 'embedded-spawn-failed' } }),
+    snap({ state: 'offline', reason: 'gave-up:start-requested' }),
+    snap({ state: 'offline', reason: 'gave-up:embedded-started' }),
+    snap({ state: 'refused', reason: 'not-installed' }),
+    snap({ state: 'refused', reason: 'access-denied' }),
+    snap({ state: 'refused', reason: 'disabled' }),
+    snap({ state: 'offline', reason: 'port-conflict:other', lastHealthReason: 'http-404' }),
+    snap({ state: 'offline', reason: 'supervisor-error:boom' }),
+  ];
+  for (const s of states) {
+    const v = offlineView(s, { kernelUrl: K, platform: 'darwin' });
+    assert.doesNotMatch(macText(v), NO_WINDOWS_TEXT, `${s.state} ${s.reason}: ${macText(v)}`);
+  }
+});
+
+test('darwin: a port held by another program points at lsof in Terminal', () => {
+  const v = offlineView(snap({ state: 'offline', reason: 'port-conflict:other', lastHealthReason: 'http-404' }), { kernelUrl: K, platform: 'darwin' });
+  assert.equal(v.command, 'lsof -nP -iTCP:8124 -sTCP:LISTEN');
+  assert.match(v.hint, /Terminal/);
+});
+
+test('darwin: missing kernel files say to reinstall from the dmg', () => {
+  const v = offlineView(snap({ state: 'starting', attempts: 1, lastStart: { ok: false, code: null, reason: 'embedded-missing' } }), { kernelUrl: K, platform: 'darwin' });
+  assert.match(v.hint, /dmg/);
+});
+
+test('darwin: hung and close notices name the menu bar, not the tray or a service', () => {
+  assert.equal(hungNotice({ kernelOwned: true, platform: 'darwin' }), 'The kernel is running but has not answered for 5 minutes. It may be hung; quit GLMPS 2.0 from the menu bar icon and start it again.');
+  assert.doesNotMatch(hungNotice({ kernelOwned: false, platform: 'darwin' }), /service/);
+  const c = closeNotice({ kernelOwned: true, platform: 'darwin' });
+  assert.match(c.title, /menu bar/);
+  assert.doesNotMatch(c.body, /tray/);
+});
+
+test('darwin: the tray menu labels the Slack toggle with the Cmd chord', () => {
+  const v = statusView(snap({ state: 'checking' }), { now: NOW });
+  const m = trayMenuModel(v, { slackVisible: true, closeToTray: false, launchAtLogin: false, canLaunchAtLogin: true, platform: 'darwin' });
+  assert.equal(m.find((i) => i.id === 'toggle-slack').label, 'Show Slack pane (Cmd+Option+S)');
+});
+
+// Card glmps-2-0-269 (spec glmps-2-0-263 task 9): a newer public release shows
+// as one menu item under the status line, the same on Windows and macOS.
+test('tray menu: a newer release adds a version-available item under the status line', () => {
+  const v = statusView(snap({ state: 'up', lastHealth: { status: 'up', open_obligations: 0, last_event_ts: NOW } }), { now: NOW });
+  const base = { slackVisible: true, closeToTray: false, launchAtLogin: true, canLaunchAtLogin: true };
+  assert.equal(trayMenuModel(v, base).some((i) => i.id === 'open-update'), false);
+  for (const platform of ['win32', 'darwin']) {
+    const m = trayMenuModel(v, { ...base, platform, update: { version: '2.4.0', url: 'https://x' } });
+    assert.deepEqual(m[1], { id: 'open-update', label: 'Version 2.4.0 available: open the download page' }, platform);
+  }
+});

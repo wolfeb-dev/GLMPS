@@ -199,3 +199,29 @@ test('without an injected spawnImpl a test process refuses before starting anyth
   await r.tick();
   assert.match(kernel.results()[0].error, /refused: test process/);
 });
+
+// Card glmps-2-0-267 (spec glmps-2-0-263 task 2): the tree kill on macOS.
+test('defaultKillTree on macOS signals the agy process group, never taskkill', async () => {
+  const { defaultKillTree } = await import('../src/lib/agy-runner.js');
+  const sent = [];
+  defaultKillTree({ pid: 42, exitCode: null, signalCode: null }, { platform: 'darwin', processKill: (pid, sig) => sent.push([pid, sig]), spawnImpl: () => assert.fail('no taskkill on darwin') });
+  assert.deepEqual(sent, [[-42, 'SIGTERM']]);
+});
+
+test('defaultKillTree on Windows runs taskkill /T for the call\'s own pid', async () => {
+  const { defaultKillTree } = await import('../src/lib/agy-runner.js');
+  const spawned = [];
+  defaultKillTree({ pid: 42, exitCode: null, signalCode: null }, { platform: 'win32', spawnImpl: (f, a) => { spawned.push([f, a]); return { on() {} }; } });
+  assert.deepEqual(spawned, [['taskkill', ['/PID', '42', '/T', '/F']]]);
+});
+
+test('defaultKillTree leaves an exited child alone', async () => {
+  const { defaultKillTree } = await import('../src/lib/agy-runner.js');
+  defaultKillTree({ pid: 42, exitCode: 0, signalCode: null }, { platform: 'darwin', processKill: () => assert.fail('already exited') });
+});
+
+test('agy runs as its own process group on macOS so a timeout kills its whole tree', async () => {
+  const { agySpawnOptions } = await import('../src/lib/agy-runner.js');
+  assert.equal(agySpawnOptions('darwin').detached, true);
+  assert.equal(agySpawnOptions('win32').detached, false);
+});

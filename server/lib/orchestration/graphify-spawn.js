@@ -5,6 +5,7 @@
 // unresolved binary fails the rebuild by name (code 127).
 import { spawn as nodeSpawn, execFile } from 'node:child_process';
 import { killProcessTree } from '../plugins/claude-model.js';
+import { treeSpawnOptions } from '../process-tree.js';
 
 // One budget for every `graphify update`: a kernel rebuild on a new graphify
 // version ran 13 to 23 minutes on 2026-11-03, so 10 minutes killed real work.
@@ -21,7 +22,7 @@ export async function spawnGraphifyUpdateWith({ resolveBin, spawnImpl = nodeSpaw
       return;
     }
     let child;
-    try { child = spawnImpl(bin, ['update', root], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) }); }
+    try { child = spawnImpl(bin, ['update', root], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}), ...treeSpawnOptions() }); }
     catch (e) { res({ code: 1, stdout: '', stderr: String(e?.message ?? e) }); return; }
     let stdout = ''; let stderr = ''; let timedOut = false; let done = false;
     const finish = (r) => { if (done) return; done = true; clearTimeout(timer); res(r); };

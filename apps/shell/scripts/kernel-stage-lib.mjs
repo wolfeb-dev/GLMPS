@@ -13,6 +13,7 @@ import { buildRelease, classify, formatViolations, PROFILES, publicScanHits, pub
 import { shipTextPatterns } from '../../../server/lib/governance/private-text-scan.js';
 import { listFilesSorted, wikiSnapshotSha256 } from '../../../server/lib/observability/wiki-ship-seed.js';
 import { readCurrentWiki, wikiPaths } from '../../../server/lib/observability/wiki-publish.js';
+import { kernelNodeName } from '../src/lib/platform-shell.js';
 
 // The scan helpers moved into the builder; kept importable from here.
 export { publicScanHits, publicScanPatterns };
@@ -170,13 +171,14 @@ export function parseStageArgs(argv, env = {}) {
   return args;
 }
 
-export function stageKernel({ repoRoot, outDir, nodeExe, nodeVersion, commit = 'HEAD', shipGraph = null, now = Date.now, testedTree = null, untested = false, wiki = null, privateNames = shipGraph?.privateNames ?? wiki?.privateNames ?? [] }) {
+export function stageKernel({ repoRoot, outDir, nodeExe, nodeVersion, platform = 'win32', commit = 'HEAD', shipGraph = null, now = Date.now, testedTree = null, untested = false, wiki = null, privateNames = shipGraph?.privateNames ?? wiki?.privateNames ?? [] }) {
   if (!nodeVersionOk(nodeVersion)) throw new Error(`Node ${nodeVersion} is too old to bundle: the kernel needs 22.5 or later (node:sqlite)`);
   const built = buildRelease({ repoRoot, commit, target: 'kernel', outDir, testedTree, untested, publicBuild: !!shipGraph?.publicBuild, privateNames, now });
   if (!built.ok) throw new Error(`release build refused ${commit}:\n${formatViolations(built.violations)}`);
   try {
     if (!built.manifest.files.some((f) => f.path === 'server/server.js')) throw new Error(`${commit} is not a kernel checkout: server/server.js is missing`);
-    fs.copyFileSync(nodeExe, path.join(outDir, 'node.exe'));
+    // The name the in-app kernel host looks for on this platform (node.exe, node).
+    fs.copyFileSync(nodeExe, path.join(outDir, kernelNodeName(platform)));
     const manifest = {
       node: nodeVersion,
       commit: built.manifest.commit.slice(0, 7),

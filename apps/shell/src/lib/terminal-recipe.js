@@ -1,5 +1,5 @@
 // apps/shell/src/lib/terminal-recipe.js
-// A copy of the kernel's win32 nativeTerminalRecipe (parity-tested): the shell
+// A copy of the kernel's win32 and darwin nativeTerminalRecipe (parity-tested): the shell
 // package must not import server code at runtime.
 //
 // verified with a harmless no-window probe
@@ -20,7 +20,23 @@ export function windowsCmdPath(env = process.env) {
   return path.win32.join(env.SystemRoot || env.windir || 'C:\\Windows', 'System32', 'cmd.exe');
 }
 
-export function terminalRecipe({ command, cwd, env = process.env }) {
+// Parity copies of the kernel's appleScriptQuote/shSingleQuote (darwin).
+function appleScriptQuote(s) {
+  const str = String(s);
+  if (/[\r\n]/.test(str)) {
+    throw new Error('appleScriptQuote: refuses a cwd/command containing a newline or carriage-return');
+  }
+  return str.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+function shSingleQuote(s) {
+  return `'${String(s).replace(/'/g, `'\\''`)}'`;
+}
+
+export function terminalRecipe({ command, cwd, env = process.env, platform = 'win32' }) {
+  if (platform === 'darwin') {
+    const script = `tell application "Terminal" to do script "cd ${appleScriptQuote(shSingleQuote(cwd))} && ${appleScriptQuote(command)}"`;
+    return { file: 'osascript', args: ['-e', script], options: { cwd, detached: true, stdio: 'ignore', windowsHide: true, shell: false } };
+  }
   const cmdExe = windowsCmdPath(env);
   return {
     file: cmdExe,

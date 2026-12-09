@@ -38,15 +38,24 @@ GLMPS applies that split to coding agents. The agents are the data plane: Claude
 
 ## Install
 
-1. Download `GLMPS.2.0.Setup.<version>.exe` (for example `GLMPS.2.0.Setup.2.0.0.exe`) from the [latest release](https://github.com/wolfeb-dev/glmps/releases/latest) and run it (Windows, 64-bit). The release notes give the file's SHA-256. The installer is not code-signed yet, so Windows SmartScreen may warn on the first run: choose **More info**, then **Run anyway**. It installs for your user only, so it needs no administrator rights. It shows the license, lets you choose the install folder, adds a desktop and Start menu shortcut named **GLMPS 2.0** and starts the app when it finishes.
+Each [release](https://github.com/wolfeb-dev/glmps/releases/latest) carries the same version for Windows and for Mac, and the release notes give each file's SHA-256.
+
+1. Install the app:
+   - **Windows (10 or 11, 64-bit):** download `GLMPS.2.0.Setup.<version>.exe` (for example `GLMPS.2.0.Setup.2.0.0.exe`) and run it. The installer is not code-signed yet, so Windows SmartScreen may warn on the first run: choose **More info**, then **Run anyway**. It installs for your user only, so it needs no administrator rights. It shows the license, lets you choose the install folder, adds a desktop and Start menu shortcut named **GLMPS 2.0** and starts the app when it finishes.
+   - **Mac (Apple Silicon, M1 or later):** download `GLMPS.2.0-<version>-arm64.dmg`. To check the download, run `shasum -a 256` on the file in Terminal and compare the result with the release notes. Open the dmg and drag **GLMPS 2.0** to **Applications**. The app is not notarized by Apple, so macOS blocks the first launch:
+     1. Open **GLMPS 2.0** from Applications once. macOS says it cannot verify the app; choose **Done** (not **Move to Trash**).
+     2. Open **System Settings**, then **Privacy & Security**, scroll to **Security**, and choose **Open Anyway** next to the line about GLMPS 2.0. Confirm with your password or Touch ID.
+     3. Open the app again and choose **Open**. macOS remembers the choice, so later launches open normally.
+
+     Right-click and **Open** no longer skips this check on current macOS. An Intel Mac is not supported.
 2. On first start the app runs the GLMPS server (the kernel) itself, opens the dashboard and opens the **setup wizard** in its own window. The same dashboard is at http://127.0.0.1:8123 in any browser on this computer.
-3. The setup wizard takes the computer to a working GLMPS, one step at a time, and shows a checked status for each. Every step can be skipped and the wizard can be run again any time from the tray menu (**Run setup wizard**):
-   - **Tools:** checks Node.js, Git, Claude Code, the GitHub CLI and graphify, and installs what is missing or updates what is out of date through winget (graphify through uv, which it installs first). Windows may ask you to allow an install.
+3. The setup wizard takes the computer to a working GLMPS, one step at a time, and shows a checked status for each. Every step can be skipped and the wizard can be run again any time from the tray menu, the menu-bar icon on a Mac (**Run setup wizard**):
+   - **Tools:** checks Node.js, Git, Claude Code, the GitHub CLI and graphify, and installs what is missing or updates what is out of date: through winget on Windows, through Homebrew on a Mac (graphify through uv, which it installs first). Windows may ask you to allow an install. A Mac without Homebrew gets it first, in a Terminal window that asks for your password.
    - **Claude account:** opens the Claude Code sign-in in your browser, and skips it if you are already signed in.
    - **GitHub:** signs the GitHub CLI in with the permissions GLMPS needs (`repo`, `workflow`, `read:org`) and sets git to use it. Already signed in without one of them, it asks GitHub for just the missing ones.
    - **Slack:** **Create the app** opens Slack with the GLMPS bot app (Riker) already filled in: its permissions, Socket Mode and events. Install it to your workspace, paste the bot token (`xoxb-`) and an app-level token (`xapp-`, scope `connections:write`) and your Slack email. The wizard checks the tokens with Slack, saves them to the local credential store, creates the GLMPS channels, adds you to them and allows you to command the agents, then restarts GLMPS so Slack connects.
    - **Claude Code helper:** installs the GLMPS hooks and status line into your Claude Code settings (it keeps a backup), so your sessions show up in the dashboard.
-   - **Repositories:** finds the git repositories under a folder you pick and writes your profile (`glmps.profile.json` in `%APPDATA%\GLMPS2`).
+   - **Repositories:** finds the git repositories under a folder you pick and writes your profile (`glmps.profile.json` in `%APPDATA%\GLMPS2` on Windows, `~/Library/Application Support/GLMPS2` on a Mac).
    - **Ready check:** shows each of the above as passing or needing attention. **Finish** turns on **Run at startup** unless you clear the box, because GLMPS's runner, merge queue and Slack stop while the app is closed.
 
    A source checkout can still use the console wizard in `scripts/setup/glmps-setup.ps1`.
@@ -64,22 +73,24 @@ The top bar has four lenses:
 
 GLMPS reads sessions from Claude Code, Antigravity, the Antigravity CLI, Gemini CLI, Codex CLI, GitHub Copilot (CLI and Chat), Cursor CLI, Cline and Roo, OpenCode, Factory Droid, Grok, Hermes, OpenClaw and Pi.
 
-Closing the window keeps GLMPS running in the tray. When the app runs the kernel itself, **Quit** from the tray (or signing out of Windows) stops it, and the nightly run, Slack approvals, deadlines and the merge queue wait until the app runs again. Turn on **Run at startup** in the tray menu to keep it running.
+Closing the window keeps GLMPS running in the tray (the menu bar on a Mac). When the app runs the kernel itself, **Quit** from the tray (or signing out) stops it, and the nightly run, Slack approvals, deadlines and the merge queue wait until the app runs again. Turn on **Run at startup** in the tray menu to keep it running.
 
 ## Where state lives
 
 | What | Where |
 | --- | --- |
-| GLMPS state (session index, board, learning queue, memory, wiki builds, graphs) | `.glmps2` in your home folder (`%USERPROFILE%\.glmps2`) |
+| GLMPS state (session index, board, learning queue, memory, wiki builds, graphs) | `.glmps2` in your home folder (`%USERPROFILE%\.glmps2`, or `~/.glmps2` on a Mac) |
 | Kernel log | `logs\kernel.log` inside the state folder (tray menu: **Open logs folder**) |
-| App settings and the kernel config | `%APPDATA%\GLMPS2` (the kernel reads `kernel\config.json` there) |
-| The program itself | the install folder you chose |
+| App settings and the kernel config | `%APPDATA%\GLMPS2`, or `~/Library/Application Support/GLMPS2` on a Mac (the kernel reads `kernel/config.json` there) |
+| The program itself | the install folder you chose; `/Applications/GLMPS 2.0.app` on a Mac |
 
 If `.glmps2` does not exist in your home folder when GLMPS starts, it uses `.glmps` there instead, the folder name earlier versions used. The kernel config starts as a copy of `config.example.json` with the port filled in; change only the keys you need.
 
 ## Upgrade
 
-Run the newer GLMPS 2.0 installer over the old one. Your state folder and app settings are left in place: the installer replaces only the program. Uninstalling does not delete your data either; remove the `.glmps2` folder yourself if you want a clean start.
+When a newer release is out, the app says so once in a notification and adds **Version <x> available** to the tray menu, which opens the release page. It never downloads or installs anything by itself.
+
+On Windows, run the newer GLMPS 2.0 installer over the old one. On a Mac, quit GLMPS 2.0 from the menu-bar icon, then drag the new app from the dmg to Applications and replace the old one; the first launch of a new version may need **Open Anyway** again. Your state folder and app settings are left in place: an upgrade replaces only the program. Uninstalling (on a Mac, dragging the app to the Trash) does not delete your data either; remove the `.glmps2` folder yourself if you want a clean start.
 
 ## The wiki
 
@@ -99,7 +110,7 @@ npm test           # the node:test suite
 
 A source checkout reads the same state folder and `config.json` at the repository root, so stop the installed app before you start a second server on port 8123, or set `GLMPS_STATE_DIR` and a different `port` in `config.json`. The dashboard under `web/` is served from disk on every request, so UI edits show on refresh; changes under `server/` or `taps/` need a restart.
 
-The desktop app lives in `apps/shell` (Electron). `npm ci && npm run dist` there builds the installer, with the kernel taken from a tested commit, into `apps/shell/dist`. `node scripts/release-installer.mjs` then shows the GitHub release it would make from that build (tag `v<version>`, the file and its SHA-256), and `--apply` publishes it (`--replace` uploads over an existing release of the same version, `--repo` picks another repository).
+The desktop app lives in `apps/shell` (Electron). `npm ci && npm run dist` there builds the installer, with the kernel taken from a tested commit, into `apps/shell/dist`. The Mac dmg can only be built on macOS: at release the `mac-release.yml` workflow builds it on a GitHub-hosted Apple Silicon runner from the same kernel stage, and `scripts/service/publish-public.mjs` starts it and downloads the result. `node scripts/release-installer.mjs` then shows the GitHub release it would make from the two installers in `apps/shell/dist` (tag `v<version>`, each file and its SHA-256; with either missing it stays a draft marked incomplete), and `--apply` publishes it (`--replace` uploads over an existing release of the same version, `--repo` picks another repository).
 
 ## License
 

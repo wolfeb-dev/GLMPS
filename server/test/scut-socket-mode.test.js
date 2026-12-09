@@ -292,3 +292,23 @@ test('a genuinely stable connection resets the backoff', async () => {
 
   assert.deepEqual(slept, [1000, 1000], 'the stable connection must have reset the backoff to the base delay');
 });
+
+// Card glmps-2-0-259: a button tap arrives as an `interactive` envelope.
+test('an interactive envelope is acked and its payload delivered to onInteraction', async () => {
+  const ws = fakeWs();
+  const taps = [];
+  const sm = createSocketMode({ web: fakeWeb(), wsFactory: () => ws, onEvent: () => {}, onInteraction: (p) => taps.push(p) });
+  await sm.start();
+  await ws.push({ type: 'interactive', envelope_id: 'env-i', payload: { type: 'block_actions', user: { id: 'U9' } } });
+  assert.deepEqual(ws.sent, [{ envelope_id: 'env-i' }]);
+  assert.equal(taps.length, 1);
+  assert.equal(taps[0].type, 'block_actions');
+});
+
+test('an interactive envelope with no onInteraction is acked and dropped', async () => {
+  const ws = fakeWs();
+  const sm = createSocketMode({ web: fakeWeb(), wsFactory: () => ws, onEvent: () => { throw new Error('not an event'); } });
+  await sm.start();
+  await ws.push({ type: 'interactive', envelope_id: 'env-j', payload: { type: 'block_actions' } });
+  assert.deepEqual(ws.sent, [{ envelope_id: 'env-j' }]);
+});

@@ -39,6 +39,7 @@ export function createSocketMode({
   web,
   wsFactory = (url) => new WebSocket(url),
   onEvent,
+  onInteraction,
   log = () => {},
   onState = () => {},
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
@@ -141,6 +142,11 @@ export function createSocketMode({
         queue = queue.then(() => onEvent?.(withId)).catch((e) => log('onEvent threw: ' + (e?.message ?? e)));
         return queue;
       }
+    }
+    // A Block Kit tap (card glmps-2-0-259). Same queue, so a tap never races a message.
+    if (env.type === 'interactive' && env.payload && onInteraction) {
+      queue = queue.then(() => onInteraction(env.payload)).catch((e) => log('onInteraction threw: ' + (e?.message ?? e)));
+      return queue;
     }
     return undefined;
   }

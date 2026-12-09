@@ -57,3 +57,37 @@ test('the NSIS installer shows the repository LICENSE on a license page', () => 
   assert.ok(fs.existsSync(file), `${file} must exist`);
   assert.match(fs.readFileSync(file, 'utf8'), /MIT License/);
 });
+
+// Card glmps-2-0-267 (spec glmps-2-0-263 task 4, Q4 arm64 only, D5 unsigned).
+// identity "-" is electron-builder's explicit ad-hoc opt-in (Apple Silicon
+// will not launch an unsigned app at all); with it hardenedRuntime must be
+// false, or library validation rejects Electron's own frameworks.
+test('mac: dmg and zip for arm64 only, the icns, ad-hoc signed, no notarization', () => {
+  const mac = pkg.build.mac;
+  assert.deepEqual(mac.target, [{ target: 'dmg', arch: ['arm64'] }, { target: 'zip', arch: ['arm64'] }]);
+  assert.equal(mac.icon, 'build/icon.icns');
+  assert.ok(fs.existsSync(path.resolve(import.meta.dirname, '..', mac.icon)));
+  assert.equal(mac.identity, '-');
+  assert.equal(mac.hardenedRuntime, false);
+  assert.equal(mac.notarize, false);
+  assert.equal(mac.category, 'public.app-category.developer-tools');
+});
+
+test('mac: the menu-bar templates and app png ship as real files in Contents/Resources', () => {
+  assert.deepEqual(pkg.build.mac.extraResources, [{ from: 'assets', to: '.', filter: ['icon.png', '*Template.png', '*Template@2x.png'] }]);
+});
+
+test('dist:mac restages the kernel and builds the mac targets', () => {
+  assert.equal(pkg.scripts['dist:mac'], 'npm run stage-kernel && electron-builder --mac');
+});
+
+test('the Windows build is unchanged by the mac target', () => {
+  assert.equal(pkg.scripts.dist, 'npm run stage-kernel && electron-builder --win nsis');
+  assert.deepEqual(pkg.build.extraResources, [{ from: 'kernel-stage', to: 'kernel' }, { from: 'assets', to: '.', filter: ['*.ico'] }]);
+  assert.deepEqual(pkg.build.win, { target: [{ target: 'nsis', arch: ['x64'] }], icon: 'build/icon.ico' });
+  assert.deepEqual(pkg.build.nsis, {
+    include: 'build/installer.nsh', license: '../../LICENSE', oneClick: false, perMachine: false,
+    allowToChangeInstallationDirectory: true, createDesktopShortcut: true, createStartMenuShortcut: true,
+    shortcutName: 'GLMPS 2.0', runAfterFinish: true, deleteAppDataOnUninstall: false,
+  });
+});

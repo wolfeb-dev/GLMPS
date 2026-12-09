@@ -57,9 +57,11 @@ function mkWorkspace() {
 // pins it in the receipt; `uv tool upgrade graphifyy` honours that pin (exit 0,
 // nothing moves); `uv tool install graphifyy@latest` installs the latest and
 // drops the pin. uv cannot replace the tool exe while a launcher runs it
-// (Windows os error 32).
-function fakeMachine({ installed, latest, nodesFor }) {
-  const m = { installed, pin: installed, latest, running: new Map(), holds: new Map(), uv: [], updates: [], onUpgrade: null };
+// (Windows os error 32). With foreignLauncher set, a plain reinstall swaps the
+// package, then refuses to overwrite the launcher and leaves no tool behind
+// (exit 2, 2026-12-08 7:20 PM PT); --force overwrites it.
+function fakeMachine({ installed, latest, nodesFor, foreignLauncher = false }) {
+  const m = { installed, pin: installed, latest, foreignLauncher, running: new Map(), holds: new Map(), uv: [], updates: [], onUpgrade: null };
   m.runCmd = async (bin, args) => {
     if (bin === 'uvx') return ok(PASSING_HELP);
     if (bin !== 'uv') return ok();
@@ -74,6 +76,13 @@ function fakeMachine({ installed, latest, nodesFor }) {
     }
     if (verb === 'install') {
       const exact = spec.match(/^graphifyy==(.+)$/);
+      if (m.foreignLauncher && !rest.includes('--upgrade')) {
+        if (!rest.includes('--force')) {
+          m.installed = null; m.pin = null;
+          return { code: 2, stdout: '', stderr: 'error: Executable already exists: graphify.exe (use `--force` to overwrite)' };
+        }
+        m.foreignLauncher = false;
+      }
       if (exact) { m.installed = exact[1]; m.pin = exact[1]; }
       else if (spec === 'graphifyy@latest') { m.installed = m.latest; m.pin = null; }
       else if (spec === 'graphifyy' && !m.installed) m.installed = m.latest;
@@ -99,8 +108,11 @@ function fakeMachine({ installed, latest, nodesFor }) {
       const n = nodesFor(m.installed, existing);
       if (n < existing * 0.5) return { code: 1, stdout: `Refusing to overwrite existing graph: new graph has ${n} nodes but existing graph.json has ${existing}`, stderr: '' };
       // An unchanged graph is a no-op, in the wording each version prints
-      // (0.9.102 changed it, and the live audit read that as a failure).
+      // (0.9.102 and 0.9.124 changed it, and the live audit read both as failures).
       if (n === existing) {
+        if (compareVersions(m.installed, '0.9.124') >= 0) {
+          return ok('[graphify watch] Incremental: none of the 59 scanned files differ from the last build.\nCode graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.\n');
+        }
         return ok(compareVersions(m.installed, '0.9.102') >= 0
           ? '[graphify watch] Incremental: none of the 59 scanned files differ from the last build.\n[graphify watch] No tracked code files in change set - skipping rebuild.\n'
           : '[graphify watch] No code-graph topology changes detected; outputs left untouched.\n');
@@ -170,7 +182,7 @@ test('graphify upgrade end to end: busy root, audit pass, regression rollback, r
   try {
     await srv2.graphifyVersionTick();
     assert.equal(m.installed, '0.9.100');
-    assert.equal(m.uv.at(-1), 'tool install graphifyy==0.9.100');
+    assert.equal(m.uv.at(-1), 'tool install --force graphifyy==0.9.100');
     assert.equal(health(ws.env)['graphify@0.9.101'].outcome, 'failed');
     assert.match(health(ws.env)['graphify@0.9.101'].reason, /rolled back to 0\.9\.100/);
     assert.equal(fs.existsSync(marker(ws.env)), false);
@@ -239,7 +251,7 @@ test('a boot rebuild that outlives its launcher is waited out before the upgrade
     await srv.graphifyVersionTick();
     release();
     await bootRebuild;
-    assert.ok(!m.uv.includes('tool install graphifyy==0.9.99'), `no rollback expected: ${JSON.stringify(m.uv)} ${JSON.stringify(health(ws.env)['graphify@0.9.102'])}`);
+    assert.ok(!m.uv.includes('tool install --force graphifyy==0.9.99'), `no rollback expected: ${JSON.stringify(m.uv)} ${JSON.stringify(health(ws.env)['graphify@0.9.102'])}`);
     assert.equal(m.installed, '0.9.102');
     assert.equal(health(ws.env)['graphify@0.9.102'].outcome, 'updated');
     assert.ok(m.updates.some((u) => u.root === norm(kernel) && u.version === '0.9.102'), 'the audit rebuilt the kernel root under the candidate');
@@ -344,7 +356,7 @@ test('a version the audit rejected, reinstalled by the setup wizard, is rolled b
   try {
     await srv2.graphifyVersionTick();
     assert.equal(m.installed, '0.9.100', 'a rejected version must not stay installed unchecked');
-    assert.equal(m.uv.at(-1), 'tool install graphifyy==0.9.100');
+    assert.equal(m.uv.at(-1), 'tool install --force graphifyy==0.9.100');
     assert.equal(health(ws.env)['graphify@0.9.101'].outcome, 'failed');
     assert.match(health(ws.env)['graphify@0.9.101'].reason, /reinstalled outside the version tick/);
   } finally { await srv2.close(); }
@@ -358,4 +370,33 @@ test('a version the audit rejected, reinstalled by the setup wizard, is rolled b
     assert.equal(m.installed, '0.9.100');
     assert.match(health(ws.env)['graphify@0.9.101'].reason, /rebuild audit failed, rolled back to 0\.9\.100/);
   } finally { await srv3.close(); }
+});
+
+// 2026-12-08 7:19 PM PT: 0.9.129 failed its audit and the rollback's plain
+// `uv tool install graphifyy==0.9.124` hit uv's launcher refusal, which left
+// no graphify installed and turned main red. The rollback forces the install.
+test('a rollback lands even when uv refuses a plain reinstall over the launcher', async () => {
+  const ws = mkWorkspace();
+  const m = fakeMachine({ installed: '0.9.124', latest: '0.9.129', foreignLauncher: true, nodesFor: (v, existing) => (v === '0.9.129' ? Math.floor(existing / 4) : existing) });
+  const srv = await boot(ws, m);
+  try {
+    await srv.graphifyVersionTick();
+    assert.equal(m.installed, '0.9.124', `graphify must be left installed: ${JSON.stringify(m.uv)}`);
+    assert.equal(m.uv.at(-1), 'tool install --force graphifyy==0.9.124');
+    assert.match(health(ws.env)['graphify@0.9.129'].reason, /rolled back to 0.9.124/);
+    assert.equal(fs.existsSync(marker(ws.env)), false);
+  } finally { await srv.close(); }
+});
+
+// 0.9.124 and 0.9.129 print a no-op as the incremental line alone; read as a
+// failure, it rejected every release from 0.9.115 to 0.9.129.
+test('an unchanged root under the 0.9.124+ no-op wording passes the audit', async () => {
+  const ws = mkWorkspace();
+  const m = fakeMachine({ installed: '0.9.124', latest: '0.9.129', nodesFor: (v, existing) => existing });
+  const srv = await boot(ws, m);
+  try {
+    await srv.graphifyVersionTick();
+    assert.equal(m.installed, '0.9.129');
+    assert.equal(health(ws.env)['graphify@0.9.129'].outcome, 'updated', JSON.stringify(health(ws.env)['graphify@0.9.129']));
+  } finally { await srv.close(); }
 });

@@ -6,11 +6,14 @@
  * Convert a munged project key back to a friendly path label.
  * "D--"           -> "D:\\"
  * "D--my-project"  -> "D:\\my-project"
+ * "-srv-proj"      -> "/srv/proj" (macOS, Linux)
  * Non-match       -> input unchanged
  * Non-string      -> ''
  */
 export function demungeProject(munged) {
   if (typeof munged !== 'string') return '';
+  // A posix cwd starts with '/', so its key starts with '-': "-srv-proj".
+  if (munged.startsWith('-')) return munged.replace(/-/g, '/');
   const m = /^([A-Za-z])--(.*)$/.exec(munged);
   if (!m) return munged;
   const drive = m[1];

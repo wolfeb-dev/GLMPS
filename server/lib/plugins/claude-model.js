@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isTestProcess } from '../test-process.js';
+import { killProcessTree as sharedKillTree, treeSpawnOptions } from '../process-tree.js';
 
 export class ModelError extends Error { constructor(message, status = 400) { super(message); this.status = status; } }
 
@@ -124,21 +125,14 @@ export function createSemaphore(max, maxQueue = Infinity) {
 // only kills that shell, leaving the real claude.exe (its grandchild)
 // running past the timeout, and the temp-dir cleanup that follows then
 // fails EBUSY (the orphan still holds the cwd/system-prompt-file open).
-// killTree is injectable so tests never actually invoke taskkill. On win32 it
-// returns a promise that settles once taskkill has exited, so the temp-dir
-// cleanup below can wait for the tree to be gone without blocking the loop.
-function defaultKillTree(child, platform, { spawnImpl = nodeSpawn } = {}) {
-  if (platform === 'win32' && child.pid) {
-    return new Promise((resolve) => {
-      const fail = (e) => { console.error(`claude-model: taskkill /T failed for pid ${child.pid}: ${e.message}`); resolve(); };
-      try {
-        const k = spawnImpl('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        k.on('error', fail);
-        k.on('close', () => resolve());
-      } catch (e) { fail(e); }
-    });
-  }
-  try { child.kill('SIGKILL'); } catch { /* already exited before we could kill it */ }
+// killTree is injectable so tests never actually invoke taskkill. It is the
+// shared process-tree kill (process-tree.js): taskkill /T on win32, a
+// process-group SIGKILL elsewhere. It settles once the tree is gone, so the
+// temp-dir cleanup below can wait for it without blocking the loop.
+function defaultKillTree(child, platform, opts = {}) {
+  return sharedKillTree(child, { platform, ...opts }).then((reason) => {
+    if (reason) console.error(`claude-model: ${reason}`);
+  });
 }
 export { defaultKillTree as killProcessTree };
 // D28: every `claude` GLMPS spawns bills the operator's Claude Code plan. An
@@ -206,7 +200,7 @@ export function runClaude({ model, system, prompt, timeoutMs = 120000, spawnImpl
     // not silently swallowed.
     const cleanup = () => { try { fs.rmSync(work, { recursive: true, force: true }); } catch (e) { console.error(`claude-model: temp-dir cleanup failed for ${work}: ${e.message}`); } };
     let out = ''; let err = ''; let done = false;
-    const child = spawnImpl('claude', args, { cwd: work, shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(process.env) });
+    const child = spawnImpl('claude', args, { cwd: work, shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(process.env), ...treeSpawnOptions(platform) });
     const timer = setTimeout(() => {
       if (done) return; done = true;
       Promise.resolve().then(() => killTree(child, platform))

@@ -21,6 +21,12 @@ export const BATCH_MERGES = 5;
 // green commit soon after a fix lands.
 export const SUITE_BATCH_MERGES = 1;
 export const NIGHTLY_MS = 20 * 60 * 60 * 1000;
+// A red whose cause was the environment (glmps-2-0-271) holds every merge while
+// the tip cannot move, so the same tip is rerun on this interval, not the nightly.
+export const RED_RECHECK_MS = 60 * 60_000;
+// A real red with no fix merged would otherwise run the whole suite hourly
+// forever; after this many rechecks that stay red the tip waits for the nightly.
+export const RED_RECHECK_MAX = 3;
 export const MAX_BISECT_STEPS = 5;
 // Card glmps-2-0-198: one loop cycle. A merged card that stays open holds the
 // full run, and so the deploy, at most this long after its newest merge.
@@ -65,7 +71,15 @@ export function isDue({ rec, tip, mergesSince, nowMs, openCards = [], released =
   if (!tip) return { due: false, reason: 'no tip' };
   if (!rec?.lastTestedSha) return { due: true, reason: 'no full run on record' };
   if (rec.retry) return { due: true, reason: `the last run ${rec.lastResult === 'timeout' ? 'timed out' : 'could not finish'}` };
-  if (rec.lastTestedSha === tip) return { due: false, reason: 'tip already tested' };
+  if (rec.lastTestedSha === tip) {
+    const lastMs = Date.parse(rec.lastRunTs ?? '');
+    if (rec.red && (rec.redRechecks ?? 0) >= RED_RECHECK_MAX) {
+      if (!Number.isFinite(lastMs) || nowMs - lastMs >= NIGHTLY_MS) return { due: true, reason: 'nightly' };
+      return { due: false, reason: `red at an unchanged tip, rechecked ${RED_RECHECK_MAX} times; next run at the nightly` };
+    }
+    if (rec.red && (!Number.isFinite(lastMs) || nowMs - lastMs >= RED_RECHECK_MS)) return { due: true, reason: 'red at an unchanged tip; rechecking' };
+    return { due: false, reason: 'tip already tested' };
+  }
   // The queue pauses merging into a red branch, so the merge that should fix it is checked at once.
   if (rec.red) return { due: true, reason: 'the branch is red and its tip moved' };
   const batchFull = Number.isFinite(mergesSince) && mergesSince >= SUITE_BATCH_MERGES;
@@ -272,6 +286,7 @@ export function createMainSuiteLoop({ targets, git, runTest, readPkg, readState,
     }
     next.retry = false;
     next.lastTestedSha = tip;
+    next.redRechecks = 0;
     if (run.result === 'skipped') {
       state[t.key] = { ...next, red: null };
       return { key: t.key, ran: 'skipped', reason: due.reason };
@@ -289,6 +304,11 @@ export function createMainSuiteLoop({ targets, git, runTest, readPkg, readState,
     }
 
     const files = failingFiles(run.tail);
+    // Still red at the same tip: the culprit, card and alert already stand.
+    if (rec.red?.sha === tip) {
+      state[t.key] = { ...next, red: rec.red, redRechecks: (rec.redRechecks ?? 0) + 1 };
+      return { key: t.key, ran: 'fail', culprit: rec.red.culprit ?? null, reason: due.reason };
+    }
     let commits = [];
     if (rec.lastGreenSha) {
       commits = (await firstParentSince(`${rec.lastGreenSha}..${tip}`, t.repoPath)) ?? [];

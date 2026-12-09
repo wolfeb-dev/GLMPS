@@ -15,6 +15,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { isClaudeModelName, killProcessTree, claudeChildEnv } from './claude-model.js';
 import { isTestProcess } from '../test-process.js';
+import { treeSpawnOptions } from '../process-tree.js';
 
 // The same last-line guard runClaude carries: with the
 // real spawn (no transport injected), a test process or the operator's
@@ -140,7 +141,7 @@ export function createClaudeStreamPool({
     const sysFile = path.join(work, 'system.txt');
     fs.writeFileSync(sysFile, body.system || 'You are a text generator. Answer only with the requested text.');
     const child = spawnFn('claude', streamArgs({ model: body.model, sysFile, effort, platform }), {
-      cwd: work, shell: platform === 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(env),
+      cwd: work, shell: platform === 'win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(env), ...treeSpawnOptions(platform),
     });
     const p = { key, child, work, fedCount: 0, buf: '', turn: null, dead: false, stderr: '', prewarmed: false, used: false };
     child.stdout.setEncoding?.('utf8');

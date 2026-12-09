@@ -299,3 +299,14 @@ test('a failed warm-up rides on the next failed turn for that mind as prewarmErr
   assert.equal(r.prewarmError, undefined);
   pool.close();
 });
+
+test('darwin: each mind is spawned as a process-group leader so the posix tree kill reaches its children; win32 is not', async () => {
+  for (const [platform, detached] of [['darwin', true], ['win32', undefined]]) {
+    const { spawnImpl, spawned } = fakeSpawn([[text('Hi.'), result('Hi.')]]);
+    const pool = createClaudeStreamPool({ spawnImpl, platform, tmpDir: tmpDir(), killTree });
+    await pool.streamMessage({ body: { model: 'opus', system: 'S', transcript: [{ speaker: 'operator', name: 'Operator', text: 'go' }], speakerId: 'bill' } });
+    assert.equal(spawned[0].opts.detached, detached, platform);
+    assert.equal(spawned[0].opts.shell, platform === 'win32', platform);
+    pool.close();
+  }
+});

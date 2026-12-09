@@ -1,7 +1,11 @@
 // server/lib/orchestration/editor-detect.js
-// Which IDE the Open buttons launch. The kernel runs as a Windows service with
-// its own PATH, so installs are found by their folders under the operator's
-// home and Program Files, never by PATH. Result is a full path to the .cmd.
+// Which IDE the Open buttons launch. On Windows the kernel runs as a service
+// with its own PATH, so installs are found by their folders under the
+// operator's home and Program Files, never by PATH; the result is a full path
+// to the .cmd. On macOS (the in-app kernel, the user's own PATH) the CLI is
+// found inside the app bundle in /Applications or ~/Applications, else on PATH.
+// platform defaults to win32, the layout every caller assumed before macOS:
+// a caller on another OS passes its platform.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -23,7 +27,30 @@ export function defaultProgramFiles(env = process.env) {
   return [env.ProgramFiles, env['ProgramFiles(x86)']].filter((p) => typeof p === 'string' && p);
 }
 
-function candidates(id, home, programFiles) {
+// macOS app bundle and the CLI it ships (and puts on PATH). Only the VS Code
+// layout is the vendor's documented one; the rest follow it, unverified.
+const MAC_APP = {
+  'antigravity': ['Antigravity.app', 'antigravity'], // unverified
+  'vscode': ['Visual Studio Code.app', 'code'],
+  'vscode-insiders': ['Visual Studio Code - Insiders.app', 'code-insiders'], // unverified
+  'cursor': ['Cursor.app', 'cursor'], // unverified
+  'windsurf': ['Windsurf.app', 'windsurf'], // unverified
+};
+
+export function defaultAppDirs(home) {
+  return ['/Applications', ...(home ? [path.posix.join(home, 'Applications')] : [])];
+}
+
+export function defaultPathDirs(env = process.env) {
+  return String(env.PATH ?? '').split(':').filter(Boolean);
+}
+
+function candidates(id, { home, programFiles, platform, appDirs, pathDirs }) {
+  if (platform !== 'win32') {
+    const [app, cli] = MAC_APP[id];
+    const inApps = platform === 'darwin' ? (appDirs ?? defaultAppDirs(home)).map((r) => path.posix.join(r, app, 'Contents', 'Resources', 'app', 'bin', cli)) : [];
+    return [...inApps, ...(pathDirs ?? defaultPathDirs()).map((d) => path.posix.join(d, cli))];
+  }
   const rel = REL[id];
   const roots = [];
   if (home) roots.push(path.win32.join(home, 'AppData', 'Local', 'Programs'));
@@ -31,16 +58,16 @@ function candidates(id, home, programFiles) {
   return roots.map((r) => path.win32.join(r, rel));
 }
 
-function findInstalled(id, home, programFiles, exists) {
-  for (const p of candidates(id, home, programFiles)) {
+function findInstalled(id, { exists, ...where }) {
+  for (const p of candidates(id, where)) {
     try { if (exists(p)) return p; } catch { /* fail open: treat as absent */ }
   }
   return null;
 }
 
 // The install path of one IDE, or null (also for native-terminal and unknown ids).
-export function editorCommand(id, { home = null, programFiles = [], exists = fs.existsSync } = {}) {
-  return REL[id] ? findInstalled(id, home, programFiles, exists) : null;
+export function editorCommand(id, { home = null, programFiles = [], exists = fs.existsSync, platform = 'win32', appDirs, pathDirs } = {}) {
+  return REL[id] ? findInstalled(id, { home, programFiles, exists, platform, appDirs, pathDirs }) : null;
 }
 
 // Each IDE keeps its extensions under <home>\<dir>\extensions. antigravity and
@@ -56,20 +83,21 @@ const EXTENSIONS_DIR = {
 // Joined, not spelled whole: state-dir-seam.test.js bans the old state folder's dotted name in runtime code.
 export const COMPANION_EXTENSION_PREFIX = ['glmps', 'glmps-companion-'].join('.');
 
-export function companionInstalled(id, { home = null, readdir = fs.readdirSync } = {}) {
+export function companionInstalled(id, { home = null, readdir = fs.readdirSync, platform = 'win32' } = {}) {
   if (!home || !EXTENSIONS_DIR[id]) return false;
-  try { return readdir(path.win32.join(home, EXTENSIONS_DIR[id], 'extensions')).some((n) => String(n).startsWith(COMPANION_EXTENSION_PREFIX)); } catch { return false; }
+  const join = platform === 'win32' ? path.win32.join : path.posix.join;
+  try { return readdir(join(home, EXTENSIONS_DIR[id], 'extensions')).some((n) => String(n).startsWith(COMPANION_EXTENSION_PREFIX)); } catch { return false; }
 }
 
-export function installedEditors({ home = null, programFiles = [], exists = fs.existsSync } = {}) {
-  return EDITOR_ORDER.filter((id) => findInstalled(id, home, programFiles, exists));
+export function installedEditors({ home = null, programFiles = [], exists = fs.existsSync, platform = 'win32', appDirs, pathDirs } = {}) {
+  return EDITOR_ORDER.filter((id) => findInstalled(id, { home, programFiles, exists, platform, appDirs, pathDirs }));
 }
 
 // Picker target first (when installed), then the fixed order. null when none.
-export function resolveEditor({ lastTarget = null, home = null, programFiles = [], exists = fs.existsSync } = {}) {
+export function resolveEditor({ lastTarget = null, home = null, programFiles = [], exists = fs.existsSync, platform = 'win32', appDirs, pathDirs } = {}) {
   const order = EDITOR_ORDER.includes(lastTarget) ? [lastTarget, ...EDITOR_ORDER.filter((i) => i !== lastTarget)] : EDITOR_ORDER;
   for (const id of order) {
-    const command = findInstalled(id, home, programFiles, exists);
+    const command = findInstalled(id, { home, programFiles, exists, platform, appDirs, pathDirs });
     if (command) return { id, command };
   }
   return null;

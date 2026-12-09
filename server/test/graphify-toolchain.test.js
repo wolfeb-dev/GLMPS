@@ -28,7 +28,9 @@ test('listGraphifyProcesses runs tasklist on Windows only, and fails open', asyn
   assert.equal((await listGraphifyProcesses({ runCmd, platform: 'win32' })).length, 2);
   assert.deepEqual(calls, [['tasklist', '/FO', 'CSV', '/NH']]);
   assert.deepEqual(await listGraphifyProcesses({ runCmd, platform: 'linux' }), []);
-  assert.equal(calls.length, 1, 'no tasklist call off Windows');
+  // macOS, like Linux, has no lock on a running launcher, so there is nothing to wait for.
+  assert.deepEqual(await listGraphifyProcesses({ runCmd, platform: 'darwin' }), []);
+  assert.equal(calls.length, 1, 'no process listing off Windows');
   assert.deepEqual(await listGraphifyProcesses({ runCmd: async () => ({ code: 1, stdout: '', stderr: 'x' }), platform: 'win32' }), []);
 });
 

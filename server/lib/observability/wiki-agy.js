@@ -15,6 +15,7 @@
 //  - Correlation: by the conversation_id agy prints with --output-format json
 //    (1.3.4), else by the .db the call created. SERIAL calls only, never parallel.
 import { spawn } from 'node:child_process';
+import { killProcessTree, treeSpawnOptions } from '../process-tree.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -158,18 +159,16 @@ function parseAgyJson(stdout) {
 
 // Kill this call's own agy and its descendants, never anything by image name.
 // A fake child (tests) has no pid and gets child.kill().
-export function defaultKillTree(child) {
+export function defaultKillTree(child, opts = {}) {
   // Exited already: its pid may belong to another process by now. (A fake
   // child leaves these undefined, hence != rather than !==.)
   if (child.exitCode != null || child.signalCode != null) return;
-  if (process.platform === 'win32' && Number.isInteger(child.pid)) {
-    try {
-      const k = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      k.on('error', () => { try { child.kill(); } catch { /* already gone */ } });
-    } catch { try { child.kill(); } catch { /* already gone */ } }
-    return;
-  }
-  try { child.kill?.('SIGTERM'); } catch { /* already gone */ }
+  if (!Number.isInteger(child.pid)) { try { child.kill?.('SIGTERM'); } catch { /* already gone */ } return; }
+  return killProcessTree(child, opts).then((reason) => {
+    if (!reason) return;
+    console.error(`wiki-agy: ${reason}`);
+    try { child.kill(); } catch { /* already gone */ }
+  });
 }
 
 // After an abort, how long to wait for the killed child to close before
@@ -218,7 +217,7 @@ export async function agyGenerate(prompt, {
     // No spawn `timeout`: on Windows it kills agy.exe alone and leaves its
     // children running. The timeout goes through killTree like an abort.
     const child = spawnImpl('agy', args,
-      { cwd: runCwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
+      { cwd: runCwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env, ...treeSpawnOptions() });
     let timedOut = false;
     let signinMissing = false;
     let giveUp = null;

@@ -56,3 +56,9 @@ test('unknown-root (throwaway cwd) session skipped', () => {
   const { r } = run({ knownRoots: ['D:/other'] });
   assert.deepEqual(r.enqueued, []);
 });
+
+test('darwin: a /Users project root matches its -Users-x-proj slug', () => {
+  assert.equal(sanitizeRoot('/Users/op/my.proj'), '-Users-op-my-proj');
+  assert.equal(slugMatchesRoot('-Users-op-my-proj', ['/Users/op/my.proj']), true);
+  assert.equal(slugMatchesRoot('-Users-op-other', ['/Users/op/my.proj']), false);
+});

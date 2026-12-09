@@ -50,3 +50,26 @@ test('F18: the shell recipe matches the kernel recipe with an explicit env, incl
   assert.equal(s.file, 'C:\\Windows\\System32\\cmd.exe');
   assert.equal(s.options.env.NoDefaultCurrentDirectoryInExePath, '1');
 });
+
+// Card glmps-2-0-267 (spec glmps-2-0-263 task 5): the macOS copy, Terminal
+// through osascript, kept in parity with the kernel's darwin recipe.
+test('darwin recipe matches the kernel recipe, quotes and spaces included', () => {
+  const command = 'claude --session-id 3f2a9b1c-1111-4222-8333-444455556666 "Read the task in /Users/x/it\'s here/glmps-1.prompt.md"';
+  const k = nativeTerminalRecipe({ platform: 'darwin', seededCmd: command, cwd: '/Users/x/project folder' });
+  const s = terminalRecipe({ command, cwd: '/Users/x/project folder', platform: 'darwin' });
+  assert.deepEqual(s, k);
+  assert.equal(s.file, 'osascript');
+  assert.equal(s.options.shell, false);
+});
+
+test('darwin recipe refuses a newline in the command, as the kernel does', () => {
+  assert.throws(() => terminalRecipe({ command: 'claude\nrm -rf /', cwd: '/Users/x', platform: 'darwin' }));
+  assert.throws(() => nativeTerminalRecipe({ platform: 'darwin', seededCmd: 'claude\nrm -rf /', cwd: '/Users/x' }));
+});
+
+test('the launch runner hands the running platform to the recipe', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const text = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src', 'lib', 'launch-runner.js'), 'utf8');
+  assert.match(text, /terminalRecipe\(\{ command: r\.command, cwd: r\.cwd, platform: process\.platform \}\)/);
+});

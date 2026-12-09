@@ -12,7 +12,7 @@ import {
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
 
-function harness({ greens = {}, runReply = { ok: true, id: 'apr-1' }, requestReply = { ok: true, id: 'apr-req', thread_ts: '500.1', expiresAt: 9 } } = {}) {
+function harness({ greens = {}, runReply = { ok: true, id: 'apr-1' }, requestReply = { ok: true, id: 'apr-req', thread_ts: '500.1', expiresAt: 9 }, releasesChannel } = {}) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'public-release-'));
   const runs = [];
   const requests = [];
@@ -25,6 +25,7 @@ function harness({ greens = {}, runReply = { ok: true, id: 'apr-1' }, requestRep
     requestApproval: async (o) => { requests.push(o); return requestReply; },
     mainChannel: async () => 'CMAIN',
     postMain: async (channel, text) => { posts.push({ channel, text }); return { ts: '1' }; },
+    ...(releasesChannel ? { releasesChannel } : {}),
     now: () => 1_000,
   });
   const writeResult = (name, doc) => {
@@ -127,7 +128,9 @@ test('a finished publish clears the pending release; a failed one keeps it for a
   await h.pr.onActionFinished({ action: 'prepare-public', ok: true });
   await h.pr.onActionFinished({ action: 'publish-public', ok: false, result: { error: 'identity check failed' } });
   assert.equal(readState(h.stateDir).pending.version, '2.1.0');
+  assert.equal(readState(h.stateDir).request.failed.reason, 'identity check failed', 'the failure is remembered for the releases answer');
   const re = await h.pr.reask();
+  assert.equal(readState(h.stateDir).request.failed, undefined, 'a re-ask clears the failure');
   assert.equal(re.ok, true);
   assert.equal(h.requests.length, 2, 're-ask posts the same prepared version again');
   await h.pr.onActionFinished({ action: 'publish-public', ok: true });
@@ -373,4 +376,44 @@ test('a window that lapses while the machine is up is not re-asked, and an appro
   assert.equal(lapsedWhileDown({ request: req, aliveTs: 50 }, 50 + DOWN_GAP_MS + 1), true);
   assert.equal(lapsedWhileDown({ request: req, aliveTs: 50 }, 50 + DOWN_GAP_MS + 1, () => 'used'), false);
   assert.equal(lapsedWhileDown({ request: null, aliveTs: 50 }, 1e9), false);
+});
+
+// Card glmps-2-0-259: requests and failures go to the standing releases channel.
+async function preparedHarness(releasesChannel, result) {
+  const h = harness({ greens: { main: { sha: SHA_B } }, releasesChannel });
+  h.pr.noteRelease({ version: '2.1.0', sha: SHA_B, bump: 'minor', cardId: 'c-2' });
+  await h.pr.tick();
+  h.writeResult('prepare-result.json', result);
+  await h.pr.onActionFinished({ action: 'prepare-public', ok: result.ok, result: result.ok ? {} : { error: result.reason } });
+  return h;
+}
+
+test('the request and a prepare failure post in the releases channel when there is one', async () => {
+  const ok = await preparedHarness(async () => 'CREL', { ok: true, version: '2.1.0', sha: SHA_B, lastPublic: '2.0.0', changelog: [], checks: [] });
+  assert.equal(ok.requests[0].channel, 'CREL');
+  const bad = await preparedHarness(async () => 'CREL', { ok: false, version: '2.1.0', reason: 'scan refused' });
+  assert.equal(bad.posts[0].channel, 'CREL');
+});
+
+test('a releases channel that cannot be made falls back to the main channel', async () => {
+  const h = await preparedHarness(async () => { throw new Error('missing_scope'); }, { ok: true, version: '2.1.0', sha: SHA_B, lastPublic: '2.0.0', changelog: [], checks: [] });
+  assert.equal(h.requests[0].channel, 'CMAIN');
+});
+
+// Batched review glmps-2-0-261: a run for an earlier request that fails after a
+// re-ask must not mark the fresh, unapproved request as failed.
+test('a failed publish from an earlier request leaves the re-asked request pending', async () => {
+  const requestReply = { ok: true, id: 'apr-old', thread_ts: '500.1', expiresAt: 9 };
+  const h = harness({ greens: { main: { sha: SHA_B } }, requestReply });
+  h.pr.noteRelease({ version: '2.1.0', sha: SHA_B, bump: 'minor', cardId: 'c-2' });
+  await h.pr.tick();
+  h.writeResult('prepare-result.json', { ok: true, version: '2.1.0', sha: SHA_B, lastPublic: '2.0.0', changelog: [] });
+  await h.pr.onActionFinished({ action: 'prepare-public', ok: true });
+  requestReply.id = 'apr-new';
+  assert.equal((await h.pr.reask()).ok, true);
+  await h.pr.onActionFinished({ action: 'publish-public', requestId: 'apr-old', ok: false, result: { error: 'identity check failed' } });
+  assert.equal(readState(h.stateDir).request.id, 'apr-new');
+  assert.equal(readState(h.stateDir).request.failed, undefined, 'the stale failure does not land on the new request');
+  await h.pr.onActionFinished({ action: 'publish-public', requestId: 'apr-new', ok: false, result: { error: 'push rejected' } });
+  assert.equal(readState(h.stateDir).request.failed.reason, 'push rejected', 'its own run still records the failure');
 });

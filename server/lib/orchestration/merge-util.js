@@ -1,6 +1,7 @@
 // Small text and checkout/process helpers shared by the merge queue and main-suite loop.
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
+import { killProcessTree, treeSpawnOptions } from '../process-tree.js';
 
 export const short = (sha) => String(sha ?? '').slice(0, 7);
 export const errText = (e) => String(e?.message ?? e ?? 'unknown error');
@@ -54,16 +55,6 @@ export function defaultGit(args, { cwd } = {}) {
   });
 }
 
-function killTree(child) {
-  return new Promise((resolve) => {
-    try {
-      if (process.platform === 'win32' && child.pid) {
-        const k = spawn('taskkill', ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true });
-        k.on('error', resolve); k.on('close', resolve);
-      } else { child.kill('SIGKILL'); resolve(); }
-    } catch { resolve(); }
-  });
-}
 
 export function defaultRunTest({ command, cwd, timeoutMs }) {
   return new Promise((resolve, reject) => {
@@ -72,7 +63,7 @@ export function defaultRunTest({ command, cwd, timeoutMs }) {
     let done = false;
     let timedOut = false;
     let child;
-    try { child = spawn(command, { cwd, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { reject(e); return; }
+    try { child = spawn(command, { cwd, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...treeSpawnOptions() }); } catch (e) { reject(e); return; }
     const take = (d) => { buf = (buf + d.toString()).slice(-TAIL_CHARS * 2); };
     child.stdout.on('data', take);
     child.stderr.on('data', take);
@@ -82,7 +73,7 @@ export function defaultRunTest({ command, cwd, timeoutMs }) {
       clearTimeout(timer);
       resolve({ ...r, tail: buf.slice(-TAIL_CHARS), durationMs: Date.now() - started });
     };
-    const timer = setTimeout(() => { timedOut = true; killTree(child).then(() => finish({ exitCode: null, timedOut: true })); }, timeoutMs);
+    const timer = setTimeout(() => { timedOut = true; killProcessTree(child).then(() => finish({ exitCode: null, timedOut: true })); }, timeoutMs);
     child.on('error', (e) => { if (!done) { done = true; clearTimeout(timer); reject(e); } });
     child.on('close', (code) => finish(timedOut ? { exitCode: null, timedOut: true } : { exitCode: code, timedOut: false }));
   });

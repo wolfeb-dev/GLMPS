@@ -7,11 +7,12 @@ import { BrowserWindow, dialog, ipcMain, session } from 'electron';
 import path from 'node:path';
 import { PARTITIONS, PRELOAD_DIR, ASSETS_DIR, installLocalPages } from './shell-window.js';
 import { localPageUrl } from './lib/local-pages.js';
+import { appIconFile } from './lib/platform-shell.js';
 import { createSetupService } from './lib/setup/assemble.js';
 
 const CHANNELS = ['setup:get-state', 'setup:run', 'setup:pick-folder', 'setup:open-link', 'setup:finish', 'setup:close'];
 
-export function createSetupWindow({ kernel, userData, profileFile, stateDirOverride, kernelStateDir, restartKernel, onFinish, onDismissed, openExternal, log, iconFile = path.join(ASSETS_DIR, 'icon.ico') }) {
+export function createSetupWindow({ kernel, userData, profileFile, stateDirOverride, kernelStateDir, restartKernel, onFinish, onDismissed, openExternal, log, iconFile = path.join(ASSETS_DIR, appIconFile(process.platform)) }) {
   let win = null;
   let finished = false;
   let service = null;

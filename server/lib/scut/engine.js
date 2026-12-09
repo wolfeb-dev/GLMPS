@@ -80,7 +80,7 @@ function detectToggle(stripped) {
  *   operator-approved actions (server/lib/scut/approvals.js). Sees every
  *   message first; true means the message was an approval attempt and stops.
  */
-export function createEngine({ getTheme, onMention, onBobToggle = null, commands = null, approvals = null, presence = null, guard = null, dedup = null, botUserId = null, defaultAgent = 'riker', isTicketChannel = () => false, isOpenThread = () => false, onRejoin = null, log = () => {}, reportMiss = () => {} }) {
+export function createEngine({ getTheme, onMention, onBobToggle = null, commands = null, approvals = null, presence = null, guard = null, dedup = null, botUserId = null, defaultAgent = 'riker', isTicketChannel = () => false, isOpenThread = () => false, isReleasesChannel = () => false, onReleasesMessage = null, onRejoin = null, log = () => {}, reportMiss = () => {} }) {
   if (typeof onMention !== 'function') throw new Error('createEngine: onMention required');
 
   async function onEvent(event) {
@@ -161,13 +161,30 @@ export function createEngine({ getTheme, onMention, onBobToggle = null, commands
         }
       }
       if (offer) {
-        const msg = { channel: event.channel, thread_ts: event.thread_ts ?? event.ts, user: event.user ?? null, fromBot, text: event.text ?? '' };
+        // The releases channel answers a non-phrase reply itself (card glmps-2-0-260).
+        const ownDoor = (() => { try { return isReleasesChannel(event.channel) === true; } catch { return false; } })();
+        const msg = { channel: event.channel, thread_ts: event.thread_ts ?? event.ts, user: event.user ?? null, fromBot, text: event.text ?? '', ownDoor };
         let consumed = false;
         try { consumed = await approvals.onMessage(msg); }
         catch (e) { log('approvals threw: ' + (e?.message ?? e)); reportMiss('scut-approvals', e?.message ?? String(e)); }
         if (consumed) return;
         if (tracked) dedup.isNew(`approvals-pass:${key}`);
       }
+    }
+
+    // Card glmps-2-0-259: the standing releases channel is its own door. Any
+    // operator message there, mention or not, gets the release state back and
+    // stops: it never reaches the router, so it never files a ticket or
+    // launches a session. Both copies of a mention share one dedup slot.
+    if ((isMention || isHumanMessage) && (() => { try { return isReleasesChannel(event.channel) === true; } catch { return false; } })()) {
+      if (fromBot) return;
+      const key = event.event_ts ?? event.ts;
+      if (dedup && key != null && !dedup.isNew(`releases:${key}`)) return;
+      const ctx = { channel: event.channel, user: event.user, ts: event.ts, thread_ts: event.thread_ts ?? event.ts, raw: event };
+      if (guard && !guard.check(ctx).allowed) return;
+      try { await onReleasesMessage?.(ctx); }
+      catch (e) { log('onReleasesMessage threw: ' + (e?.message ?? e)); reportMiss('scut-releases', e?.message ?? String(e)); }
+      return;
     }
 
     const isChannelTurn = isHumanMessage && isTicketChannel(event.channel);
@@ -247,7 +264,25 @@ export function createEngine({ getTheme, onMention, onBobToggle = null, commands
     catch (e) { await presence?.failed?.(ctx); log('onMention threw: ' + (e?.message ?? e)); }
   }
 
-  return { onEvent, resolveMention };
+  /** A Block Kit tap (card glmps-2-0-259). Only the Approve button means anything. */
+  async function onInteraction(payload) {
+    if (payload?.type !== 'block_actions' || !approvals?.onAction) return;
+    for (const a of payload.actions ?? []) {
+      if (a?.action_id !== 'approve') continue;
+      try {
+        await approvals.onAction({
+          user: payload.user?.id ?? null,
+          channel: payload.channel?.id ?? payload.container?.channel_id ?? null,
+          message_ts: payload.message?.ts ?? payload.container?.message_ts ?? null,
+          actionId: a.action_id,
+          value: a.value ?? null,
+          message: payload.message ?? null,
+        });
+      } catch (e) { log('approvals.onAction threw: ' + (e?.message ?? e)); reportMiss('scut-approvals', e?.message ?? String(e)); }
+    }
+  }
+
+  return { onEvent, onInteraction, resolveMention };
 }
 
 /** Safe default routing seam: the addressed agent replies in-thread (stub). */

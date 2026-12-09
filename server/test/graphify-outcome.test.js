@@ -45,6 +45,21 @@ test('classifies the 0.9.102 skipping-rebuild wording as a no-op', () => {
   assert.equal(r.outcome, 'noop');
 });
 
+// Captured from 0.9.124 and 0.9.129 `graphify update` on a copy of
+// D:/glmps-2.0-pre-cutover (2026-12-08): no skipping-rebuild line follows, and
+// the live audit rejected every release from 0.9.115 to 0.9.129 on it.
+test('classifies the 0.9.124+ incremental-none wording as a no-op on its own', () => {
+  const r = classifyGraphifyRun({
+    code: 0,
+    stdout: 'Updating code graph in . (no LLM needed)...\n'
+      + '[graphify watch] 2 file(s) not classified (no supported extension or shebang), skipped: .gitignore, .graphifyignore\n'
+      + '[graphify watch] Incremental: none of the 59 scanned files differ from the last build.\n'
+      + 'Code graph updated. For doc/paper/image changes run /graphify --update in your AI assistant.\n',
+    stderr: '',
+  });
+  assert.equal(r.outcome, 'noop');
+});
+
 test('classifies a refusal at exit 0 and captures both node counts', () => {
   const r = classifyGraphifyRun({
     code: 0,

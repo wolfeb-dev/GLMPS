@@ -100,3 +100,51 @@ test('lastWriteWithHelpers is the newest of the transcript and its helper transc
     assert.equal(lastWriteWithHelpers(null), null);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// macOS (card glmps-2-0-266): the same plan over `ps`, names without .exe.
+const MAC_PROMPT = (id) => `Read the task described in this file: /Users/op/.glmps2/runner/${id}.prompt.md`;
+
+test('darwin: list reads ps (names and command lines in two calls) and finds the runner session under its zsh launcher', async () => {
+  const comm = [
+    '    1     0 /sbin/launchd',
+    '  700     1 /bin/zsh',
+    '  701   700 /bin/zsh',
+    '  702   701 /Users/op/.local/bin/claude',
+    '  800     1 /Applications/Some App.app/Contents/MacOS/Some App',
+  ].join('\n');
+  const args = [
+    '    1 /sbin/launchd',
+    '  700 -zsh',
+    `  701 /bin/zsh -c claude --session-id 3b168423-9356-4742-9478-845f7eaa4b8c "${MAC_PROMPT('glmps-2-0-90')}"`,
+    `  702 claude --session-id 3b168423-9356-4742-9478-845f7eaa4b8c ${MAC_PROMPT('glmps-2-0-90')}`,
+    '  800 /Applications/Some App.app/Contents/MacOS/Some App',
+  ].join('\n');
+  const { impl, calls } = fakeExec([{ stdout: comm }, { stdout: args }]);
+  const closer = createSessionCloser({ execFileImpl: impl, platform: 'darwin' });
+  assert.deepEqual(await closer.list(), [{ ticketId: 'glmps-2-0-90', sessionId: '3b168423-9356-4742-9478-845f7eaa4b8c', pid: 702, rootPid: 701 }]);
+  assert.deepEqual(calls, [['ps', ['-A', '-ww', '-o', 'pid=,ppid=,comm=']], ['ps', ['-A', '-ww', '-o', 'pid=,args=']]]);
+});
+
+test('darwin: list throws with the reason when ps fails', async () => {
+  const { impl } = fakeExec([{ err: new Error('boom'), stderr: 'ps: bad' }]);
+  await assert.rejects(createSessionCloser({ execFileImpl: impl, platform: 'darwin' }).list(), /process list failed: boom: ps: bad/);
+});
+
+test('darwin: close SIGKILLs the root and every descendant, deepest first, and never a sibling', async () => {
+  const tree = ['  1 0', '  701 1', '  702 701', '  703 702', '  900 1', '  901 900'].join('\n');
+  const { impl, calls } = fakeExec([{ stdout: tree }]);
+  const killed = [];
+  const closer = createSessionCloser({ execFileImpl: impl, platform: 'darwin', killImpl: (pid, sig) => { killed.push([pid, sig]); } });
+  assert.deepEqual(await closer.close({ rootPid: 701 }), { ok: true });
+  assert.deepEqual(calls, [['ps', ['-A', '-o', 'pid=,ppid=']]]);
+  assert.deepEqual(killed, [[703, 'SIGKILL'], [702, 'SIGKILL'], [701, 'SIGKILL']]);
+});
+
+test('darwin: close treats an already-gone process as closed and reports a refused kill', async () => {
+  const esrch = Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+  const eperm = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+  const gone = createSessionCloser({ execFileImpl: fakeExec([{ stdout: '  701 1' }]).impl, platform: 'darwin', killImpl: () => { throw esrch; } });
+  assert.deepEqual(await gone.close({ rootPid: 701 }), { ok: true });
+  const denied = createSessionCloser({ execFileImpl: fakeExec([{ stdout: '  701 1' }]).impl, platform: 'darwin', killImpl: () => { throw eperm; } });
+  assert.deepEqual(await denied.close({ rootPid: 701 }), { ok: false, error: 'kill EPERM' });
+});

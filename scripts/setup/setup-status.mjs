@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // scripts/setup/setup-status.mjs - the desktop setup wizard's health probe.
 // Prints one JSON line (server/lib/chassis/setup-status.js). Read-only.
-//   --no-latest   skip the winget lookups and the live Slack check (offline)
+//   --no-latest   skip the winget or brew lookups and the live Slack check (offline)
 //   <path>        the profile file to report on (default: $GLMPS_PROFILE)
 import fs from 'node:fs';
 import os from 'node:os';
@@ -37,6 +37,8 @@ try { runnerConfig = loadRunnerConfig(getPaths(process.env).stateDir); } catch {
 
 console.log(JSON.stringify(buildSetupStatus({
   home: os.homedir(),
+  // Without it the editor rows were looked up at Windows paths on a Mac too.
+  platform: process.platform,
   programFiles: defaultProgramFiles(process.env),
   readdir: (d) => fs.readdirSync(d),
   runnerConfig,

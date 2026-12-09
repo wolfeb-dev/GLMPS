@@ -8,11 +8,12 @@
 // the operator's PC runs so a deploy stays "fast-forward, then restart".
 //
 // The only other file besides service-control.js allowed near the kernel's
-// process: it starts node on the kernel's server entry and taskkill for that
-// child's own tree, nothing else.
+// process: it starts node on the kernel's server entry and kills that child's
+// own tree (taskkill on Windows, its process group on macOS), nothing else.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { hasWindowsService, hostsInAppKernel, kernelNodeName, kernelSpawnOptions, killProcessTree } from './platform-shell.js';
 
 // The kernel's supervised-restart exit code (server/lib/kernel/service-mode.js).
 const RESTART_EXIT_CODE = 75;
@@ -28,12 +29,12 @@ const RESTART_WAIT_MS = 10_000;
 // kernel files are gone still gets a host, so start() reports embedded-missing
 // instead of the shell asking for a service install it has no source for.
 export function bundledKernel({ isPackaged, platform, isLoopback, resourcesPath }) {
-  if (!isPackaged || platform !== 'win32' || !isLoopback || !resourcesPath) return null;
+  if (!isPackaged || !hostsInAppKernel(platform) || !isLoopback || !resourcesPath) return null;
   return path.join(resourcesPath, 'kernel');
 }
 
 export function checkoutKernel({ isPackaged, platform, isLoopback, settings = {} }) {
-  if (!isPackaged || platform !== 'win32' || !isLoopback) return null;
+  if (!isPackaged || !hostsInAppKernel(platform) || !isLoopback) return null;
   const { kernelCheckout, kernelNode, kernelAssetsDir, kernelEnv } = settings;
   if (!kernelCheckout || !kernelNode || !path.isAbsolute(kernelCheckout) || !path.isAbsolute(kernelNode)) return null;
   if (!fs.existsSync(kernelNode) || !fs.existsSync(path.join(kernelCheckout, 'server', 'server.js'))) return null;
@@ -53,26 +54,38 @@ function rollLog(file) {
   } catch { /* no log yet, or locked: append to it as before */ }
 }
 
-const defaultKill = (pid) => {
-  spawn('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {});
-};
-
 // nodePath: the configured node in checkout mode, else the bundled one.
 // configFile null (checkout mode): the kernel reads its own default config,
 // the one the service read, and nothing is seeded.
 // profileFile: the wizard's glmps.profile.json, kept in the user data dir so a
 // reinstall never loses it; the kernel is told where it is once it exists.
 export function createKernelHost({ kernelDir, nodePath: nodeOverride = null, stateDir, configFile, profileFile = null, extraEnv = {}, logsDir, port, env = process.env,
-  spawnImpl = spawn, killImpl = defaultKill, log = () => {},
-  setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now }) {
-  const nodePath = nodeOverride ?? path.join(kernelDir, 'node.exe');
+  platform = process.platform, spawnImpl = spawn, processKill = process.kill.bind(process),
+  killImpl = (pid) => killProcessTree(pid, { platform, spawnImpl: spawn, processKill }), log = () => {},
+  setTimer = setTimeout, clearTimer = clearTimeout, now = Date.now,
+  isAlive = (pid) => { try { processKill(pid, 0); return true; } catch (e) { return e?.code === 'EPERM'; } } }) {
+  const nodePath = nodeOverride ?? path.join(kernelDir, kernelNodeName(platform));
   const entry = path.join(kernelDir, 'server', 'server.js');
+  // A kernel outlives an app that crashed or was force-quit (a posix process
+  // group, or any Windows child), so its pid is kept where the next launch
+  // can find it and adopt it.
+  const pidFile = path.join(stateDir, 'in-app-kernel.pid');
   let child = null;
+  let adoptedPid = null;
   let stopping = false;
   let owned = false;
   let respawnTimer = null;
   let crashes = 0;
   let startedTs = 0;
+
+  const writePid = (pid) => {
+    try { fs.mkdirSync(stateDir, { recursive: true }); fs.writeFileSync(pidFile, `${pid}\n`); } catch (e) { log('warn', 'in-app kernel pid not recorded', { error: e.message }); }
+  };
+  const clearPid = () => { try { fs.rmSync(pidFile, { force: true }); } catch { /* best effort: adopt checks the pid is alive */ } };
+  const adoptedAlive = () => {
+    if (adoptedPid !== null && !isAlive(adoptedPid)) { adoptedPid = null; clearPid(); }
+    return adoptedPid !== null;
+  };
 
   function launch() {
     const { GLMPS_SERVICE, GLMPS_CONFIG_FILE, ...rest } = env;
@@ -87,12 +100,13 @@ export function createKernelHost({ kernelDir, nodePath: nodeOverride = null, sta
     const fd = fs.openSync(logFile, 'a');
     let c;
     try {
-      c = spawnImpl(nodePath, [entry], { cwd: kernelDir, env: childEnv, windowsHide: true, stdio: ['ignore', fd, fd] });
+      c = spawnImpl(nodePath, [entry], { cwd: kernelDir, env: childEnv, windowsHide: true, ...kernelSpawnOptions(platform), stdio: ['ignore', fd, fd] });
     } finally {
       fs.closeSync(fd);
     }
     child = c;
     startedTs = now();
+    if (c.pid) writePid(c.pid);
     c.on('error', (e) => {
       log('error', 'in-app kernel failed to start', { error: e.message });
       if (child === c) child = null;
@@ -100,6 +114,7 @@ export function createKernelHost({ kernelDir, nodePath: nodeOverride = null, sta
     c.on('exit', (code, signal) => {
       if (child !== c) return;
       child = null;
+      clearPid();
       log(code === RESTART_EXIT_CODE ? 'info' : 'warn', 'in-app kernel exited', { code, signal });
       if (stopping) return;
       if (code === RESTART_EXIT_CODE) { start(); return; }
@@ -112,7 +127,7 @@ export function createKernelHost({ kernelDir, nodePath: nodeOverride = null, sta
   }
 
   function start() {
-    if (child) return { ok: true, code: null, reason: 'embedded-running' };
+    if (child || adoptedAlive()) return { ok: true, code: null, reason: 'embedded-running' };
     if (!fs.existsSync(nodePath) || !fs.existsSync(entry)) return { ok: false, code: null, reason: 'embedded-missing' };
     clearTimer(respawnTimer);
     respawnTimer = null;
@@ -135,14 +150,33 @@ export function createKernelHost({ kernelDir, nodePath: nodeOverride = null, sta
     clearTimer(respawnTimer);
     respawnTimer = null;
     if (child?.pid) killImpl(child.pid);
+    else if (adoptedPid !== null) killImpl(adoptedPid);
     child = null;
+    adoptedPid = null;
+    clearPid();
+  }
+
+  // At launch, before the supervisor's first start: a kernel the last run left
+  // behind is ours again only if its pid is alive and the kernel port listens,
+  // so a reused pid with nothing on the port is never killed later.
+  function adopt({ listening }) {
+    if (child || adoptedPid !== null) return { adopted: false };
+    let pid = NaN;
+    try { pid = Number.parseInt(fs.readFileSync(pidFile, 'utf8'), 10); } catch { return { adopted: false }; }
+    if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) { clearPid(); return { adopted: false }; }
+    if (!listening) return { adopted: false };
+    adoptedPid = pid;
+    owned = true;
+    return { adopted: true, pid };
   }
 
   // The old kernel holds the port until it is gone, so the new one starts on
   // its exit; a kernel that never reports one is not waited for forever.
   function restart() {
     const old = child;
+    const adopted = adoptedPid;
     stop();
+    if (!old && adopted !== null) return waitGone(adopted);
     if (!old) return Promise.resolve(start());
     return new Promise((resolve) => {
       let done = false;
@@ -158,19 +192,35 @@ export function createKernelHost({ kernelDir, nodePath: nodeOverride = null, sta
     });
   }
 
+  // An adopted kernel is not our child, so no exit event: poll until it is gone.
+  function waitGone(pid) {
+    const deadline = now() + RESTART_WAIT_MS;
+    return new Promise((resolve) => {
+      const tick = () => {
+        if (isAlive(pid) && now() < deadline) { setTimer(tick, 250); return; }
+        resolve(start());
+      };
+      setTimer(tick, 250);
+    });
+  }
+
   return {
     start,
     stop,
     restart,
-    running: () => child !== null,
+    adopt,
+    running: () => child !== null || adoptedAlive(),
     // True from the first start until stop, through a crash and its pending
     // respawn: what the tray and the close notice describe.
     owned: () => owned,
   };
 }
 
-export function createKernelStarter({ startService, host }) {
+// D2: a Mac has no kernel service, so nothing is asked before the app starts
+// its own kernel.
+export function createKernelStarter({ startService, host, platform = process.platform }) {
   return async () => {
+    if (!hasWindowsService(platform)) return host ? host.start() : { ok: false, code: null, reason: 'not-installed' };
     const r = await startService();
     return host && NO_SERVICE.has(r.reason) ? host.start() : r;
   };

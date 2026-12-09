@@ -137,3 +137,14 @@ test('editors: no home or config reads as nothing installed and no pick, never t
   assert.equal(s.editors.filter((e) => e.installed).map((e) => e.id).join(), 'native-terminal');
   assert.deepEqual(s.editorPick, { lastTarget: null, openTarget: null });
 });
+
+test('darwin: the Default IDE step finds an IDE in /Applications and its companion in the posix extensions folder', () => {
+  const s = buildSetupStatus(base({
+    platform: 'darwin', home: '/Users/h', appDirs: ['/Applications'], pathDirs: [],
+    editorExists: (p) => p === '/Applications/Cursor.app/Contents/Resources/app/bin/cursor',
+    readdir: (d) => (d === '/Users/h/.cursor/extensions' ? ['glmps.glmps-companion-0.1.3'] : []),
+  }));
+  const by = Object.fromEntries(s.editors.map((e) => [e.id, e]));
+  assert.deepEqual(by.cursor, { id: 'cursor', label: 'Cursor', installed: true, companion: true });
+  assert.equal(by.vscode.installed, false);
+});

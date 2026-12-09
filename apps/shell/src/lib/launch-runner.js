@@ -324,7 +324,7 @@ export function createLaunchRunner({ kernelUrl, fetchImpl = fetch, spawnImpl, ex
           if (!v.ok) { log(`launch ${r.id} refused: ${v.reason}`); await authedRequest(token, `/api/launches/${encodeURIComponent(r.id)}/result`, { method: 'POST', body: { error: `refused by shell: ${v.reason}` } }); continue; }
           let pid = null; let error = null;
           try {
-            const rec = terminalRecipe({ command: r.command, cwd: r.cwd });
+            const rec = terminalRecipe({ command: r.command, cwd: r.cwd, platform: process.platform });
             const child = realSpawnImpl(rec.file, rec.args, rec.options);
             // Task 15, SF-1: the outcome is awaited BEFORE anything is
             // reported - a synchronous throw, an async 'error' and an early

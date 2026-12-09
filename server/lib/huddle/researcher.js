@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isClaudeModelName, killProcessTree, claudeChildEnv } from '../plugins/claude-model.js';
 import { isTestProcess } from '../test-process.js';
+import { treeSpawnOptions } from '../process-tree.js';
 
 export const OUTSIDE_LABEL = 'From the web, unverified';
 
@@ -104,7 +105,7 @@ export function createResearcher({
       const sysFile = path.join(work, `system-${Math.random().toString(36).slice(2, 8)}.txt`);
       fs.writeFileSync(sysFile, system);
       const win = platform === 'win32';
-      const child = (spawnImpl ?? nodeSpawn)('claude', args(sysFile), { cwd, shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(env) });
+      const child = (spawnImpl ?? nodeSpawn)('claude', args(sysFile), { cwd, shell: win, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: claudeChildEnv(env), ...treeSpawnOptions(platform) });
       let out = ''; let err = ''; let done = false; let stopping = false;
       const settle = (fn, v) => { if (done) return; done = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); fn(v); };
       const stop = (e) => {

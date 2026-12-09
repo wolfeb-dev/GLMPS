@@ -110,9 +110,15 @@ test('every shipped app icon entry is a DIB except the 256 PNG', () => {
   }
 });
 
-test('buildIcons produces exactly the six shipped files', () => {
+test('buildIcons produces exactly the shipped files: Windows .ico, the macOS .icns, app png and tray templates', () => {
   const icons = buildIcons();
-  assert.deepEqual(Object.keys(icons).sort(), ['assets/icon.ico', 'assets/tray-degraded.ico', 'assets/tray-down.ico', 'assets/tray-up.ico', 'build/icon.ico', 'build/icon.png']);
+  assert.deepEqual(Object.keys(icons).sort(), [
+    'assets/icon.ico', 'assets/icon.png',
+    'assets/tray-degraded.ico', 'assets/tray-degradedTemplate.png', 'assets/tray-degradedTemplate@2x.png',
+    'assets/tray-down.ico', 'assets/tray-downTemplate.png', 'assets/tray-downTemplate@2x.png',
+    'assets/tray-up.ico', 'assets/tray-upTemplate.png', 'assets/tray-upTemplate@2x.png',
+    'build/icon.icns', 'build/icon.ico', 'build/icon.png',
+  ]);
   assert.equal(icons['build/icon.ico'].readUInt16LE(4), APP_ICON_SIZES.length);
   assert.equal(icons['assets/tray-up.ico'].readUInt16LE(4), TRAY_ICON_SIZES.length);
 });
@@ -124,4 +130,63 @@ test('the committed icons exist and have the expected sizes', () => {
   const png = fs.readFileSync(path.join(root, 'build', 'icon.png'));
   assert.equal(png.readUInt32BE(16), 256);
   for (const s of ['up', 'degraded', 'down']) assert.ok(fs.statSync(path.join(root, 'assets', `tray-${s}.ico`)).size > 100);
+});
+
+// Card glmps-2-0-267 (spec glmps-2-0-263 task 4): the macOS icons.
+function icnsEntries(buf) {
+  const out = [];
+  for (let o = 8; o < buf.length;) {
+    const len = buf.readUInt32BE(o + 4);
+    out.push({ type: buf.toString('ascii', o, o + 4), data: buf.subarray(o + 8, o + len) });
+    o += len;
+  }
+  return out;
+}
+const pngSize = (png) => png.readUInt32BE(16);
+
+test('encodeIcns writes the icns header, total length and one typed PNG entry per image', async () => {
+  const { encodeIcns } = await import('../scripts/icon-lib.mjs');
+  const p16 = encodePng(renderMark({ size: 16, samples: 1 }), 16);
+  const p32 = encodePng(renderMark({ size: 32, samples: 1 }), 32);
+  const icns = encodeIcns([{ type: 'icp4', data: p16 }, { type: 'ic11', data: p32 }]);
+  assert.equal(icns.toString('ascii', 0, 4), 'icns');
+  assert.equal(icns.readUInt32BE(4), icns.length);
+  const e = icnsEntries(icns);
+  assert.deepEqual(e.map((x) => x.type), ['icp4', 'ic11']);
+  assert.ok(e[0].data.equals(p16));
+  assert.ok(e[1].data.equals(p32));
+});
+
+test('the app .icns carries every macOS size up to 1024, each a PNG of its size', () => {
+  const e = icnsEntries(buildIcons()['build/icon.icns']);
+  const want = { icp4: 16, icp5: 32, ic11: 32, ic12: 64, ic07: 128, ic13: 256, ic08: 256, ic14: 512, ic09: 512, ic10: 1024 };
+  assert.deepEqual(Object.fromEntries(e.map((x) => [x.type, pngSize(x.data)])), want);
+});
+
+test('tray templates are black with alpha only, 16 px and 32 px @2x, and the states differ by shape', async () => {
+  const { renderTemplate } = await import('../scripts/icon-lib.mjs');
+  const icons = buildIcons();
+  assert.equal(pngSize(icons['assets/tray-upTemplate.png']), 16);
+  assert.equal(pngSize(icons['assets/tray-upTemplate@2x.png']), 32);
+  const t = (state) => renderTemplate({ size: SIZE, state });
+  for (const state of ['up', 'degraded', 'down']) {
+    const rgba = t(state);
+    for (let o = 0; o < rgba.length; o += 4) assert.deepEqual([rgba[o], rgba[o + 1], rgba[o + 2]], [0, 0, 0], `${state} is monochrome`);
+    assert.equal(px(rgba, SIZE, 0, 0)[3], 0, `${state}: outside the mark is clear`);
+  }
+  assert.equal(px(t('up'), SIZE, 41, 32)[3], 255);     // the G bar
+  assert.equal(px(t('up'), SIZE, 50, 50)[3], 0);       // no badge when up
+  assert.equal(px(t('degraded'), SIZE, 50, 50)[3], 255); // solid dot
+  assert.equal(px(t('down'), SIZE, 50, 50)[3], 0);     // the hole of the ring
+  assert.equal(px(t('down'), SIZE, 58, 50)[3], 255);   // on the ring
+});
+
+test('the committed macOS icons exist: icns, app png and every tray template at 1x and 2x', () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  assert.equal(fs.readFileSync(path.join(root, 'build', 'icon.icns')).toString('ascii', 0, 4), 'icns');
+  assert.equal(pngSize(fs.readFileSync(path.join(root, 'assets', 'icon.png'))), 512);
+  for (const s of ['up', 'degraded', 'down']) {
+    assert.equal(pngSize(fs.readFileSync(path.join(root, 'assets', `tray-${s}Template.png`))), 16);
+    assert.equal(pngSize(fs.readFileSync(path.join(root, 'assets', `tray-${s}Template@2x.png`))), 32);
+  }
 });

@@ -15,6 +15,7 @@ import { chromeUserAgent } from './lib/user-agent.js';
 import { mayRequestDisplayMedia, displayMediaCallbackArgs, mayClaimScreenShareSlot, offerSystemAudio, isScreenShareShowing, isScreenShareAbandoned, withTimeout } from './lib/screen-share.js';
 import { statusView, offlineView } from './lib/status-format.js';
 import { iconDir } from './lib/icon-paths.js';
+import { appIconFile } from './lib/platform-shell.js';
 import { SCHEME, localPageUrl, resolveLocalPage } from './lib/local-pages.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -160,7 +161,7 @@ export function createShellWindow({ settings, writer, kernel, slackUrl = SLACK_H
     width: b?.width ?? 1440, height: b?.height ?? 900, ...(b ? { x: b.x, y: b.y } : {}),
     minWidth: SPLITTER_PX + 2 * MIN_PANE_PX, minHeight: 400,
     title: statusView(supervisorSnap, { now: Date.now() }).title, backgroundColor: GROUND, show: false,
-    icon: path.join(iconDir({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, assetsDir: ASSETS_DIR }), 'icon.ico'),
+    icon: path.join(iconDir({ isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, assetsDir: ASSETS_DIR }), appIconFile(process.platform)),
   });
   const views = {
     dashboard: new WebContentsView({ webPreferences: secure({ session: session.fromPartition(PARTITIONS.dashboard) }) }),
@@ -268,7 +269,7 @@ export function createShellWindow({ settings, writer, kernel, slackUrl = SLACK_H
     // under a pending getDisplayMedia() request would disrupt or orphan it.
     // The picker's own before-input-event (below) is not suspended by this.
     wc.on('before-input-event', (event, input) => {
-      const action = matchShortcut(input);
+      const action = matchShortcut(input, { platform: process.platform });
       if (action) { event.preventDefault(); if (!shortcutsSuspended()) runShortcut(action); }
     });
   }
@@ -280,7 +281,7 @@ export function createShellWindow({ settings, writer, kernel, slackUrl = SLACK_H
   // the dashboard and Slack panes. Suspended while the picker is open/loading,
   // same as the dashboard's and Slack's own handler above.
   sw.on('before-input-event', (event, input) => {
-    const action = matchShortcut(input);
+    const action = matchShortcut(input, { platform: process.platform });
     if (action) { event.preventDefault(); if (!shortcutsSuspended()) runShortcut(action); }
   });
   // track focus onto the splitter itself too, so
@@ -415,7 +416,7 @@ export function createShellWindow({ settings, writer, kernel, slackUrl = SLACK_H
   }
   function pushOffline() {
     if (!offlineReady || views.offline.webContents.isDestroyed()) return;
-    views.offline.webContents.send('offline:state', offlineView(effectiveSnapshot(), { kernelUrl: kernel.url, serviceName, slackVisible }));
+    views.offline.webContents.send('offline:state', offlineView(effectiveSnapshot(), { kernelUrl: kernel.url, serviceName, slackVisible, platform: process.platform }));
   }
   function setOffline(v) { offlineVisible = v; applyLayout(); }
   // a page that neither finishes loading
@@ -515,7 +516,7 @@ export function createShellWindow({ settings, writer, kernel, slackUrl = SLACK_H
   function onOfflineFocus() { focused = 'offline'; }
   ow.on('focus', onOfflineFocus);
   ow.on('before-input-event', (event, input) => {
-    const action = matchShortcut(input);
+    const action = matchShortcut(input, { platform: process.platform });
     if (action) { event.preventDefault(); if (!shortcutsSuspended()) runShortcut(action); }
   });
   // the offline view can crash too - it must come back
@@ -562,7 +563,7 @@ export function createShellWindow({ settings, writer, kernel, slackUrl = SLACK_H
   // hold focus during its own request, and Ctrl+Alt+R reloading it is the
   // operator's manual recovery if it ever gets stuck.
   pw.on('before-input-event', (event, input) => {
-    const action = matchShortcut(input);
+    const action = matchShortcut(input, { platform: process.platform });
     if (action) { event.preventDefault(); runShortcut(action); }
   });
   let pickerPrevFocused = 'dashboard';
@@ -821,6 +822,9 @@ export function createShellWindow({ settings, writer, kernel, slackUrl = SLACK_H
   // was constructed with), so a maximize state that changed mid-session -
   // the user un-maximizing, or a later reconciliation - is never stale here.
   function showWindow() {
+    // macOS sends activate while a quit is destroying the window; an uncaught
+    // throw here left an error dialog up that blocked the relaunch (card glmps-2-0-269).
+    if (win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
     if (writer.current().maximized) win.maximize();
     applyLayout();

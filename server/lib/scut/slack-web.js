@@ -126,6 +126,8 @@ export function createSlackWeb({
     // A read method, form-encoded like the others. Needs users:read.email.
     usersLookupByEmail: ({ email }) => call('users.lookupByEmail', { email }, { form: true }),
     chatPostMessage: (params) => call('chat.postMessage', params),
+    // Card glmps-2-0-259: swaps a tapped Approve button for who approved it.
+    chatUpdate: ({ channel, ts, text, blocks }) => call('chat.update', { channel, ts, text, ...(blocks ? { blocks } : {}) }),
     // Thread catch-up for the channel provider (server/lib/scut/channel-server.js).
     // `oldest` is a CURSOR, which is the whole point: polling from the last ts we
     // delivered cannot lose a message across a dropped connection the way the

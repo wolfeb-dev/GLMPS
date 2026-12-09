@@ -51,13 +51,16 @@ export function envStateDirOverride(env = process.env) {
   return env.GLMPS_STATE_DIR || env.GLMPS_STATE_DIR || null;
 }
 
-// The home default: ~/.glmps2 once it exists (T6 renames the live folder),
-// else ~/.glmps. A failed existence check reads as absent.
+const safeExists = (exists, p) => { try { return exists(p) === true; } catch { return false; } };
+
+// The home default: ~/.glmps2, unless ~/.glmps is the only one that
+// exists (an un-migrated 1.0 machine keeps its data). A fresh home starts on
+// the current name (card glmps-2-0-272). A failed existence check reads as
+// absent. apps/shell/src/lib/endpoints.js resolveStateDir mirrors this rule.
 export function homeStateDir(home = os.homedir(), exists = fs.existsSync) {
   const next = stateDirFor(home);
-  let present = false;
-  try { present = exists(next) === true; } catch { present = false; }
-  return present ? next : legacyStateDirFor(home);
+  const legacy = legacyStateDirFor(home);
+  return !safeExists(exists, next) && safeExists(exists, legacy) ? legacy : next;
 }
 
 export function resolveStateDir({ env = process.env, home = os.homedir(), exists = fs.existsSync } = {}) {
@@ -112,8 +115,6 @@ export function stateSubdirs(stateDir) {
 export function stateFile(stateDir, kind, name) {
   return { path: path.join(stateSubdir(stateDir, kind), name), legacyPath: path.join(stateDir, name) };
 }
-
-const safeExists = (exists, p) => { try { return exists(p) === true; } catch { return false; } };
 
 // Whole-file stores (caches, queue state): read the new file, else the old one.
 export function readPathFor(stateDir, kind, name, exists = fs.existsSync) {

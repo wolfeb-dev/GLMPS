@@ -41,7 +41,7 @@ let manifest;
 try {
   const testedTree = args.untested ? null : resolveTestedTree({ stateDir, repoRoot, commit: 'HEAD' });
   manifest = stageKernel({
-    repoRoot, outDir: path.join(ROOT, 'kernel-stage'), nodeExe: process.execPath, nodeVersion: process.version,
+    repoRoot, outDir: path.join(ROOT, 'kernel-stage'), nodeExe: process.execPath, nodeVersion: process.version, platform: process.platform,
     commit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim(),
     shipGraph, wiki, testedTree, untested: args.untested, privateNames, publicBuild: args.publicBuild,
   });

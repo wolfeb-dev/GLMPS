@@ -79,6 +79,34 @@ export function renderMark({ size, state = 'app', samples = 4 }) {
   return rgba;
 }
 
+// macOS menu-bar template (card glmps-2-0-267): black plus alpha only, which
+// macOS recolours for light and dark bars. The ground disc is dropped, the G
+// stays, and the states keep the Windows shapes: no badge, a solid dot, a
+// ring, each with a clear gap cut around it.
+function templateAlpha(x, y, state) {
+  const badge = dist(x, y, 158, 158);
+  if (state === 'degraded' && badge <= 30) return 1;
+  if (state === 'down' && badge >= 18 && badge <= 30) return 1;
+  if ((state === 'degraded' || state === 'down') && badge <= 40) return 0;
+  if (distArc(x, y) <= 9 || distSeg(x, y, 112, 100, 146, 100) <= 9) return state === 'down' ? 0.45 : 1;
+  return 0;
+}
+
+export function renderTemplate({ size, state = 'up', samples = 4 }) {
+  const rgba = Buffer.alloc(size * size * 4);
+  const scale = 200 / size;
+  for (let py = 0; py < size; py++) {
+    for (let pxl = 0; pxl < size; pxl++) {
+      let a = 0;
+      for (let sy = 0; sy < samples; sy++) {
+        for (let sx = 0; sx < samples; sx++) a += templateAlpha((pxl + (sx + 0.5) / samples) * scale, (py + (sy + 0.5) / samples) * scale, state);
+      }
+      rgba[(py * size + pxl) * 4 + 3] = Math.round((a / (samples * samples)) * 255);
+    }
+  }
+  return rgba;
+}
+
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
   for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
@@ -143,6 +171,23 @@ export function encodeIco(images) {
   return Buffer.concat([head, ...entries, ...images.map((p) => p.data)]);
 }
 
+// Apple's icns container: 'icns', the total length, then typed entries, each
+// its 4-char type, its length including this 8-byte header, and a PNG.
+export function encodeIcns(images) {
+  const entries = images.map(({ type, data }) => {
+    const head = Buffer.alloc(8);
+    head.write(type, 0, 'ascii'); head.writeUInt32BE(data.length + 8, 4);
+    return Buffer.concat([head, data]);
+  });
+  const head = Buffer.alloc(8);
+  head.write('icns', 0, 'ascii'); head.writeUInt32BE(8 + entries.reduce((n, e) => n + e.length, 0), 4);
+  return Buffer.concat([head, ...entries]);
+}
+
+// Type codes per pixel size (the @2x types share a size with a 1x one).
+export const ICNS_TYPES = Object.freeze([['icp4', 16], ['icp5', 32], ['ic11', 32], ['ic12', 64], ['ic07', 128], ['ic13', 256], ['ic08', 256], ['ic14', 512], ['ic09', 512], ['ic10', 1024]]);
+export const TRAY_TEMPLATE_SIZES = Object.freeze([['', 16], ['@2x', 32]]);
+
 const ico = (sizes, state) => encodeIco(sizes.map((size) => {
   const rgba = renderMark({ size, state });
   return { size, data: size >= 256 ? encodePng(rgba, size) : encodeDib(rgba, size) };
@@ -157,5 +202,19 @@ export function buildIcons() {
     'assets/tray-up.ico': ico(TRAY_ICON_SIZES, 'up'),
     'assets/tray-degraded.ico': ico(TRAY_ICON_SIZES, 'degraded'),
     'assets/tray-down.ico': ico(TRAY_ICON_SIZES, 'down'),
+    ...macIcons(),
   };
+}
+
+function macIcons() {
+  const png = new Map();
+  const app = (size) => { if (!png.has(size)) png.set(size, encodePng(renderMark({ size }), size)); return png.get(size); };
+  const out = {
+    'build/icon.icns': encodeIcns(ICNS_TYPES.map(([type, size]) => ({ type, data: app(size) }))),
+    'assets/icon.png': app(512),
+  };
+  for (const state of ['up', 'degraded', 'down']) {
+    for (const [suffix, size] of TRAY_TEMPLATE_SIZES) out[`assets/tray-${state}Template${suffix}.png`] = encodePng(renderTemplate({ size, state }), size);
+  }
+  return out;
 }

@@ -207,9 +207,9 @@ test('resolveInstallPaths: in a test process, the home fallback is refused (back
 test('resolveInstallPaths: HOME only resolves every path under the fake home', () => {
   const p = resolveInstallPaths({ env: {}, homedir: FAKE_HOME, ...notTest });
   assert.equal(p.settingsFile, path.join(FAKE_HOME, '.claude', 'settings.json'));
-  assert.equal(p.stateDir, path.join(FAKE_HOME, '.glmps', 'state'));
-  assert.equal(p.delegateFile, path.join(FAKE_HOME, '.glmps', 'state', 'statusline-delegate.json'));
-  assert.equal(p.hooksRecordFile, path.join(FAKE_HOME, '.glmps', 'hooks-installed.json'));
+  assert.equal(p.stateDir, path.join(FAKE_HOME, '.glmps2', 'state'));
+  assert.equal(p.delegateFile, path.join(FAKE_HOME, '.glmps2', 'state', 'statusline-delegate.json'));
+  assert.equal(p.hooksRecordFile, path.join(FAKE_HOME, '.glmps2', 'hooks-installed.json'));
   assert.equal(p.mcBackupFile, p.settingsFile + '.mc-backup');
   assert.equal(p.hooksBackupFile, p.settingsFile + '.glmps-hooks-backup');
 });

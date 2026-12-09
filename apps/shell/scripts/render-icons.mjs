@@ -1,4 +1,4 @@
-// npm run icons: writes the six icon files from icon-lib.mjs.
+// npm run icons: writes every icon file from icon-lib.mjs (Windows .ico, macOS .icns and tray templates).
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildIcons } from './icon-lib.mjs';

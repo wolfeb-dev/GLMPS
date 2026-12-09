@@ -349,7 +349,7 @@ test('approvals: a consumed message never reaches the router, guard or commands'
   await engine.onEvent({ type: 'message', text: 'some words', user: 'U9', channel: 'C7', ts: '2.2', thread_ts: '2.0' });
   assert.deepEqual(mentions, []);
   assert.equal(seen.length, 2);
-  assert.deepEqual(seen[0], { channel: 'C1', thread_ts: '1.0', user: 'U9', fromBot: false, text: '<@U0> some words' });
+  assert.deepEqual(seen[0], { channel: 'C1', thread_ts: '1.0', user: 'U9', fromBot: false, text: '<@U0> some words', ownDoor: false });
 });
 
 test('approvals: an unconsumed mention routes once, and its redelivery is still deduped', async () => {
@@ -470,4 +470,80 @@ test('run and drop reach commands with the parsed ids and never the router', asy
   await engine.onEvent({ type: 'app_mention', text: '<@U0> drop p-5', channel: 'C1', ts: '2' });
   assert.deepEqual(calls, [['run', ['p-3', 'p-4'], 'C1'], ['drop', ['p-5']]]);
   assert.equal(routed, false);
+});
+
+// Card glmps-2-0-259: the standing releases channel and the Approve button.
+function releasesEngine(over = {}) {
+  const mentions = [];
+  const answered = [];
+  const actions = [];
+  const engine = createEngine({
+    getTheme: () => PRO,
+    onMention: (id, text) => mentions.push(text),
+    dedup: makeDedup(),
+    botUserId: 'UBOT',
+    guard: { check: (ctx) => (ctx.user === 'U_OP' ? { allowed: true } : { allowed: false, reason: 'not-allowlisted' }) },
+    isReleasesChannel: (c) => c === 'CREL',
+    onReleasesMessage: async (ctx) => answered.push(ctx),
+    approvals: { onMessage: async () => false, onAction: async (a) => { actions.push(a); return { ok: true }; } },
+    ...over,
+  });
+  return { engine, mentions, answered, actions };
+}
+
+test('releases channel: an operator message, top level or in a thread, is answered there and never routed', async () => {
+  const { engine, mentions, answered } = releasesEngine();
+  await engine.onEvent({ type: 'message', text: 'status?', user: 'U_OP', channel: 'CREL', ts: '1.1', event_ts: '1.1' });
+  await engine.onEvent({ type: 'message', text: 'what is in it', user: 'U_OP', channel: 'CREL', ts: '1.3', thread_ts: '1.0', event_ts: '1.3' });
+  await engine.onEvent({ type: 'app_mention', text: '<@UBOT> publish it', user: 'U_OP', channel: 'CREL', ts: '1.4', event_ts: '1.4' });
+  assert.deepEqual(mentions, []);
+  assert.equal(answered.length, 3);
+  assert.equal(answered[1].thread_ts, '1.0');
+});
+
+test('releases channel: the two copies of a mention are answered once; bots and other users get nothing', async () => {
+  const { engine, mentions, answered } = releasesEngine();
+  const base = { text: '<@UBOT> hi', user: 'U_OP', channel: 'CREL', ts: '2.2', event_ts: '2.2' };
+  await engine.onEvent({ ...base, type: 'message' });
+  await engine.onEvent({ ...base, type: 'app_mention' });
+  await engine.onEvent({ type: 'message', text: 'x', user: 'USOMEONE', channel: 'CREL', ts: '2.3', event_ts: '2.3' });
+  await engine.onEvent({ type: 'message', text: 'x', user: 'UBOT', channel: 'CREL', ts: '2.4', event_ts: '2.4' });
+  assert.equal(answered.length, 1);
+  assert.deepEqual(mentions, []);
+});
+
+test('releases channel: a phrase the approvals module consumes is not answered again', async () => {
+  const { engine, answered } = releasesEngine({ approvals: { onMessage: async () => true } });
+  await engine.onEvent({ type: 'message', text: 'the phrase', user: 'U_OP', channel: 'CREL', ts: '3.1', event_ts: '3.1' });
+  assert.equal(answered.length, 0);
+});
+
+test('other channels still route as before', async () => {
+  const { engine, mentions, answered } = releasesEngine();
+  await engine.onEvent({ type: 'app_mention', text: '<@UBOT> do X', user: 'U_OP', channel: 'C1', ts: '4.1', event_ts: '4.1' });
+  assert.deepEqual(mentions, ['do X']);
+  assert.equal(answered.length, 0);
+});
+
+test('an Approve tap is handed to approvals with the tapper, channel, message and request id', async () => {
+  const { engine, actions } = releasesEngine();
+  await engine.onInteraction({
+    type: 'block_actions', user: { id: 'U_OP' }, channel: { id: 'CREL' }, container: { message_ts: '5.0', channel_id: 'CREL' },
+    message: { ts: '5.0' }, actions: [{ action_id: 'approve', value: 'apr-1' }],
+  });
+  assert.deepEqual(actions, [{ user: 'U_OP', channel: 'CREL', message_ts: '5.0', actionId: 'approve', value: 'apr-1', message: { ts: '5.0' } }]);
+  await engine.onInteraction({ type: 'view_submission', user: { id: 'U_OP' } });
+  await engine.onInteraction({ type: 'block_actions', user: { id: 'U_OP' }, actions: [{ action_id: 'something-else', value: 'x' }] });
+  assert.equal(actions.length, 1);
+});
+
+test('releases channel: messages are offered to approvals marked as having their own door; elsewhere not', async () => {
+  const offered = [];
+  const { engine, answered } = releasesEngine({ approvals: { onMessage: async (m) => { offered.push(m); return false; } } });
+  await engine.onEvent({ type: 'message', text: 'what is in it', user: 'U_OP', channel: 'CREL', ts: '6.2', thread_ts: '6.0', event_ts: '6.2' });
+  await engine.onEvent({ type: 'message', text: 'hi', user: 'U_OP', channel: 'C1', ts: '6.3', event_ts: '6.3' });
+  assert.equal(offered[0].ownDoor, true);
+  assert.equal(offered[1].ownDoor, false);
+  assert.equal(answered.length, 1);
+  assert.equal(answered[0].thread_ts, '6.0');
 });

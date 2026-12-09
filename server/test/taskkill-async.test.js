@@ -29,10 +29,11 @@ test('claude-model killProcessTree on win32 spawns taskkill and resolves after i
   assert.equal(settled, true);
 });
 
-test('claude-model killProcessTree uses child.kill off win32', async () => {
-  let killed = null;
-  await killProcessTree({ pid: 5, kill: (s) => { killed = s; } }, 'linux', { spawnImpl: () => { throw new Error('no spawn'); } });
+test('claude-model killProcessTree kills the process group and the child off win32', async () => {
+  let killed = null; const group = [];
+  await killProcessTree({ pid: 5, kill: (s) => { killed = s; } }, 'linux', { spawnImpl: () => { throw new Error('no spawn'); }, killImpl: (pid, sig) => { group.push([pid, sig]); } });
   assert.equal(killed, 'SIGKILL');
+  assert.deepEqual(group, [[-5, 'SIGKILL']]);
 });
 
 test('wiki-loop defaultKillTree resolves null when taskkill succeeds or the pid is already gone (128)', async () => {

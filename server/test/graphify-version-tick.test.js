@@ -83,7 +83,7 @@ async function waitTick() { await new Promise((r) => setImmediate(r)); }
 // version before the upgrade, every later call (the post-upgrade re-read,
 // fix round 5 item 1) sees the last one, i.e. an upgrade that landed.
 // The upgrade is `uv tool install --upgrade graphifyy==<candidate>`; a
-// rollback is a plain `uv tool install graphifyy==<prior>`.
+// rollback is `uv tool install --force graphifyy==<prior>`.
 const isUpgrade = (bin, args) => bin === 'uv' && args[0] === 'tool' && args[1] === 'install' && args[2] === '--upgrade';
 const isRollback = (bin, args) => bin === 'uv' && args[0] === 'tool' && args[1] === 'install' && args[2] !== '--upgrade';
 
@@ -285,7 +285,7 @@ test('a refused (not thrown) update result still forces the rollback decision, n
   });
   await srv.graphifyVersionTick();
   assert.equal(rollbackCalls.length, 1, `a refused update must still trigger the rollback, not a silent pass; calls: ${JSON.stringify(rollbackCalls)}`);
-  assert.deepEqual(rollbackCalls[0], ['tool', 'install', 'graphifyy==0.9.0']);
+  assert.deepEqual(rollbackCalls[0], ['tool', 'install', '--force', 'graphifyy==0.9.0']);
 });
 
 // the rollback's own runCmd result was
@@ -539,7 +539,7 @@ test('a pending rollback left by a shutdown is carried out by the next server af
   fs.mkdirSync(path.dirname(markerFileOf(env)), { recursive: true });
   fs.copyFileSync(markerFileOf(envA), markerFileOf(env));
   await srvB.graphifyVersionTick();
-  assert.deepEqual(callsB, [['uv', 'tool', 'install', 'graphifyy==0.9.0']], `expected exactly the rollback, got: ${JSON.stringify(callsB)}`);
+  assert.deepEqual(callsB, [['uv', 'tool', 'install', '--force', 'graphifyy==0.9.0']], `expected exactly the rollback, got: ${JSON.stringify(callsB)}`);
   assert.equal(fs.existsSync(markerFileOf(env)), false, 'a verified rollback must clear the marker');
   const entry = readJson(healthFileOf(env))['graphify@0.9.1'];
   assert.equal(entry.outcome, 'failed');
@@ -607,7 +607,7 @@ test('a resumed audit that finds a regression rolls back to the prior version', 
   });
   resumeMarker(env, projectRoot, 100);
   await srv.graphifyVersionTick();
-  assert.deepEqual(rollbackCalls, [['tool', 'install', 'graphifyy==0.9.0']]);
+  assert.deepEqual(rollbackCalls, [['tool', 'install', '--force', 'graphifyy==0.9.0']]);
   assert.match(readJson(healthFileOf(env))['graphify@0.9.1'].reason, /rebuild audit failed, rolled back to 0\.9\.0: .*100->1/);
 });
 
@@ -821,7 +821,7 @@ test('an upgrade that installs a version newer than the audited candidate is rol
   });
   await srv.graphifyVersionTick();
   assert.deepEqual(spawned, [], 'no rebuild on an unaudited version');
-  assert.deepEqual(calls.filter(([b]) => b !== 'uvx' && b !== 'tasklist'), [['uv', 'tool', 'install', '--upgrade', 'graphifyy==0.9.1'], ['uv', 'tool', 'install', 'graphifyy==0.9.0']],
+  assert.deepEqual(calls.filter(([b]) => b !== 'uvx' && b !== 'tasklist'), [['uv', 'tool', 'install', '--upgrade', 'graphifyy==0.9.1'], ['uv', 'tool', 'install', '--force', 'graphifyy==0.9.0']],
     `expected the upgrade then exactly the rollback, got: ${JSON.stringify(calls)}`);
   assert.equal(fs.existsSync(markerFileOf(env)), false, 'a verified rollback clears the marker');
   const entry = readJson(healthFileOf(env))['graphify@0.9.1'];
@@ -1112,7 +1112,7 @@ test('after a rollback the skill copies follow the package down to the prior ver
   fs.mkdirSync(path.dirname(markerFileOf(env)), { recursive: true });
   fs.writeFileSync(markerFileOf(env), JSON.stringify({ prior: '0.9.0', candidate: '0.9.1', ts: 1 }));
   await srv.graphifyVersionTick();
-  assert.ok(calls.some(c => c.join(' ') === 'uv tool install graphifyy==0.9.0'), JSON.stringify(calls));
+  assert.ok(calls.some(c => c.join(' ') === 'uv tool install --force graphifyy==0.9.0'), JSON.stringify(calls));
   assert.deepEqual(skillInstalls(calls), ['install --platform claude', 'install --platform agents']);
 });
 

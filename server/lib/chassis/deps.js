@@ -12,15 +12,30 @@ import { windowsCmdPath } from '../orchestration/editor-targets.js';
 // writes into the tool receipt, exits 0 and changes nothing.
 const winget = (verb, id) => ['winget', verb, '--id', id, '--exact', '--source', 'winget', '--accept-package-agreements', '--accept-source-agreements'];
 const wingetDep = (id) => ({ wingetId: id, install: winget('install', id), update: winget('upgrade', id) });
+// The Mac recipe sits beside the winget one (the top-level install/update stay
+// the Windows argv). The plain `node` formula, not a versioned node@NN: those
+// are keg-only and never land on PATH. Claude Code is the stable-channel cask
+// named in code.claude.com/docs/en/setup.
+const brewDep = (name, { cask = false } = {}) => {
+  const kind = cask ? ['--cask'] : [];
+  return { brew: { name, cask }, darwin: { install: ['brew', 'install', ...kind, name], update: ['brew', 'upgrade', ...kind, name] } };
+};
+const UV_GRAPHIFY = { install: ['uv', 'tool', 'install', 'graphifyy'], update: ['uv', 'tool', 'install', 'graphifyy@latest'] };
 
 export const DEP_MANIFEST = [
-  { name: 'node', kind: 'runtime', required: true, cmd: ['node', '--version'], why: 'server runtime (>=18)', ...wingetDep('OpenJS.NodeJS.LTS') },
-  { name: 'git', kind: 'cli', required: true, cmd: ['git', '--version'], why: 'branch display, worktrees, learning commits', ...wingetDep('Git.Git') },
+  { name: 'node', kind: 'runtime', required: true, cmd: ['node', '--version'], why: 'server runtime (>=18)', ...wingetDep('OpenJS.NodeJS.LTS'), ...brewDep('node') },
+  { name: 'git', kind: 'cli', required: true, cmd: ['git', '--version'], why: 'branch display, worktrees, learning commits', ...wingetDep('Git.Git'), ...brewDep('git') },
   { name: 'graphify', kind: 'cli', required: false, cmd: ['graphify', '--version'], why: 'knowledge-graph rebuild/update; degrades to no-op',
-    install: ['uv', 'tool', 'install', 'graphifyy'], update: ['uv', 'tool', 'install', 'graphifyy@latest'] },
-  { name: 'claude', kind: 'cli', required: false, cmd: ['claude', '--version'], why: 'queue-runner launch + learning idea-apply', ...wingetDep('Anthropic.ClaudeCode') },
-  { name: 'gh', kind: 'cli', required: false, cmd: ['gh', '--version'], why: 'GitHub sign-in, pull requests', ...wingetDep('GitHub.cli') },
+    ...UV_GRAPHIFY, darwin: { ...UV_GRAPHIFY } },
+  { name: 'claude', kind: 'cli', required: false, cmd: ['claude', '--version'], why: 'queue-runner launch + learning idea-apply', ...wingetDep('Anthropic.ClaudeCode'), ...brewDep('claude-code', { cask: true }) },
+  { name: 'gh', kind: 'cli', required: false, cmd: ['gh', '--version'], why: 'GitHub sign-in, pull requests', ...wingetDep('GitHub.cli'), ...brewDep('gh') },
 ];
+
+// The install or update argv for this platform. Anything but a Mac gets the
+// winget argv, as every platform did before the Mac recipes existed.
+export function depCommand(dep, verb, platform = process.platform) {
+  return (platform === 'darwin' ? dep?.darwin?.[verb] : dep?.[verb]) ?? null;
+}
 
 // Boot-only: these probes run from `glmps init` (scripts/glmps-init.mjs), a CLI
 // that finishes before any server listens, so the sync spawn blocks no request.
@@ -78,11 +93,28 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-// Newest published version per winget-managed dep, read from `winget show`.
-// Fail open: whatever cannot be read is left out and never reported outdated.
-export function latestVersions(run = defaultRun) {
+function brewLatest(dep, run) {
+  let res; try { res = run(['brew', 'info', '--json=v2', dep.brew.cask ? '--cask' : '--formula', dep.brew.name]); } catch { return null; }
+  if (res?.status !== 0) return null;
+  try {
+    const j = JSON.parse(res.stdout ?? '');
+    const v = dep.brew.cask ? j?.casks?.[0]?.version : j?.formulae?.[0]?.versions?.stable;
+    return typeof v === 'string' && v ? v : null;
+  } catch { return null; }
+}
+
+// Newest published version per package-managed dep: `winget show` on Windows,
+// `brew info --json=v2` on a Mac. Fail open: whatever cannot be read is left
+// out and never reported outdated.
+export function latestVersions(run = defaultRun, { platform = process.platform } = {}) {
   const out = {};
   for (const d of DEP_MANIFEST) {
+    if (platform === 'darwin') {
+      if (!d.brew) continue;
+      const v = brewLatest(d, run);
+      if (v) out[d.name] = v;
+      continue;
+    }
     if (!d.wingetId) continue;
     let res; try { res = run(['winget', 'show', '--id', d.wingetId, '--exact']); } catch { continue; }
     const m = res?.status === 0 ? /^Version:\s*(\S+)/m.exec(res.stdout ?? '') : null;
@@ -92,13 +124,14 @@ export function latestVersions(run = defaultRun) {
 }
 
 // Pure: checkDeps().results (+ latestVersions()) -> what to do per dependency.
-export function planDeps(results, latest = {}) {
+export function planDeps(results, latest = {}, { platform = process.platform } = {}) {
   return results.map((r) => {
     const dep = DEP_MANIFEST.find((d) => d.name === r.name);
-    const base = { name: r.name, required: r.required, installed: r.version, latest: latest[r.name] ?? null, update: dep?.update ?? null };
-    if (!r.present) return { ...base, action: 'install', command: dep?.install ?? null };
+    const update = depCommand(dep, 'update', platform);
+    const base = { name: r.name, required: r.required, installed: r.version, latest: latest[r.name] ?? null, update };
+    if (!r.present) return { ...base, action: 'install', command: depCommand(dep, 'install', platform) };
     if (latest[r.name] && compareVersions(r.version, latest[r.name]) < 0) {
-      return { ...base, action: 'update-available', command: dep?.update ?? null };
+      return { ...base, action: 'update-available', command: update };
     }
     return { ...base, action: 'ok', command: null };
   });

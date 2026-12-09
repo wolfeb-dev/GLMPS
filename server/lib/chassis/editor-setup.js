@@ -45,7 +45,7 @@ export function findCompanionPackage({ kernelDir, readdir = fs.readdirSync }) {
 
 export function installCompanion({ target, home, programFiles = [], kernelDir, platform = process.platform, env = process.env, exists = fs.existsSync, findPackage = () => findCompanionPackage({ kernelDir }), run }) {
   if (!IDE_TARGETS.includes(target)) return { ok: false, reason: 'bad-target' };
-  const cli = editorCommand(target, { home, programFiles, exists });
+  const cli = editorCommand(target, { home, programFiles, exists, platform });
   if (!cli) return { ok: false, reason: 'not-installed' };
   const vsix = findPackage();
   if (!vsix) return { ok: false, reason: 'no-package' };

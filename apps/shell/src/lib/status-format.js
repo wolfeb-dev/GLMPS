@@ -13,7 +13,7 @@
 // Services/sc.exe actually shows, so it is never the branded name. GLMPS2
 // also matches the settings folder and the log prefix (endpoints.js,
 // service-control.js, settings.js, shell-log.js).
-import { SHORTCUT_LABELS } from './shortcuts.js';
+import { shortcutLabels } from './shortcuts.js';
 
 const TOOLTIP_MAX = 127; // Windows notification-area tooltip limit
 const PRODUCT_NAME = 'GLMPS 2.0';
@@ -29,8 +29,13 @@ function portOf(kernelUrl) {
   } catch { return '8123'; }
 }
 
-export function hungNotice({ kernelOwned }) {
+// Card glmps-2-0-267: macOS has a menu-bar icon, not a tray, and no kernel
+// service (D2), so no Mac text names one.
+const trayName = (platform) => (platform === 'darwin' ? 'the menu bar icon' : 'the tray');
+
+export function hungNotice({ kernelOwned, platform = 'win32' }) {
   const lead = 'The kernel is running but has not answered for 5 minutes. It may be hung; ';
+  if (platform === 'darwin') return lead + (kernelOwned ? `quit ${PRODUCT_NAME} from ${trayName(platform)} and start it again.` : 'restart the kernel on the computer that runs it.');
   return lead + (kernelOwned ? `quit ${PRODUCT_NAME} from the tray and start it again.` : `restart the ${SERVICE_NAME_DEFAULT} service.`);
 }
 
@@ -95,7 +100,7 @@ function hhmm(ts) {
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
-export function offlineView(snap, { kernelUrl, serviceName = SERVICE_NAME_DEFAULT, slackVisible = true }) {
+export function offlineView(snap, { kernelUrl, serviceName = SERVICE_NAME_DEFAULT, slackVisible = true, platform = 'win32' }) {
   const reason = String(snap.reason ?? '');
   if (snap.state === 'checking') {
     return { headline: `Connecting to the ${PRODUCT_NAME} kernel`, lead: `Checking ${kernelUrl}`, rows: [], hint: null, command: null, nextCheckTs: null, actions: [], footer: null };
@@ -119,6 +124,10 @@ export function offlineView(snap, { kernelUrl, serviceName = SERVICE_NAME_DEFAUL
   // bundled kernel and the checkout one alike.
   const bundled = String(snap.lastStart?.reason ?? '').startsWith('embedded-') || reason === 'gave-up:embedded-started';
   const lastReason = snap.lastStart?.reason;
+  if (platform === 'darwin') {
+    const mac = macOfflineView(snap, { reason, base, bundled, lastReason, kernelUrl });
+    if (mac) return mac;
+  }
   if (lastReason === 'embedded-missing' && (snap.state === 'starting' || reason.startsWith('gave-up'))) {
     return { ...base, headline: `The ${PRODUCT_NAME} kernel files are missing`, lead: 'The kernel files this app ships with are not on disk, so there is nothing to start. Antivirus may have quarantined them.', hint: `Reinstall ${PRODUCT_NAME}, or restore resources\\kernel from your antivirus quarantine, then Retry.`, nextCheckTs: snap.state === 'starting' ? snap.nextCheckTs : null };
   }
@@ -164,9 +173,45 @@ export function offlineView(snap, { kernelUrl, serviceName = SERVICE_NAME_DEFAUL
   return { ...base, headline: `The ${PRODUCT_NAME} kernel is offline`, lead: reason ? `The shell could not reach the kernel (${reason}).` : 'The shell could not reach the kernel.', hint: 'Open the logs folder to see why.' };
 }
 
+// The states whose Windows copy names the service, sc.exe, PowerShell or a
+// Windows path. Everything else reads the same on both platforms.
+function macOfflineView(snap, { reason, base, bundled, lastReason, kernelUrl }) {
+  const offline = `The ${PRODUCT_NAME} kernel is offline`;
+  if (lastReason === 'embedded-missing' && (snap.state === 'starting' || reason.startsWith('gave-up'))) {
+    return { ...base, headline: `The ${PRODUCT_NAME} kernel files are missing`, lead: 'The kernel files this app ships with are not on disk, so there is nothing to start.', hint: `Reinstall ${PRODUCT_NAME}: open the dmg again, drag the app to Applications, then Retry.`, nextCheckTs: snap.state === 'starting' ? snap.nextCheckTs : null };
+  }
+  if (lastReason === 'embedded-spawn-failed' && reason.startsWith('gave-up')) {
+    return { ...base, headline: offline, lead: 'macOS would not start the kernel this app runs.', hint: 'Open the logs folder: shell.log says why.' };
+  }
+  if (snap.state === 'starting' && !bundled) {
+    return { ...base, headline: `The ${PRODUCT_NAME} kernel is not answering`, lead: `Starting the kernel, try ${snap.attempts} of ${snap.maxAttempts}.`, nextCheckTs: snap.nextCheckTs };
+  }
+  if (snap.state === 'refused') {
+    return { ...base, headline: offline, lead: `The kernel could not be started (${reason}).`, hint: 'Open the logs folder: shell.log says why.' };
+  }
+  if (reason.startsWith('port-conflict:')) {
+    const port = portOf(kernelUrl);
+    return { ...base, headline: `Another program is using port ${port}`,
+      lead: `Something else on this computer answers at ${kernelUrl} (${snap.lastHealthReason ?? 'not a kernel'}), so this app's kernel cannot start there.`,
+      hint: 'Find it from Terminal, close it, then click Retry:', command: `lsof -nP -iTCP:${port} -sTCP:LISTEN` };
+  }
+  if (reason.startsWith('gave-up') && !bundled) {
+    return { ...base, headline: offline, lead: `The kernel was started ${snap.maxAttempts} times and never answered.`, hint: 'Open the logs folder: kernel.log says why.' };
+  }
+  return null;
+}
+
 // Card glmps-2-0-runtime-12: with the kernel inside the app, closing the
 // window is safe and Quit or a sign-out is not; the notice says which.
-export function closeNotice({ kernelOwned }) {
+export function closeNotice({ kernelOwned, platform = 'win32' }) {
+  if (platform === 'darwin') {
+    return {
+      title: `${PRODUCT_NAME} is still running in the menu bar`,
+      body: kernelOwned
+        ? 'The kernel keeps running with the window closed. Quit from the menu bar icon, or logging out, stops it: the nightly run, Slack approvals, deadlines and the merge queue then wait until the app runs again.'
+        : 'Click the menu bar icon to quit the shell. The kernel keeps running either way.',
+    };
+  }
   return {
     title: `${PRODUCT_NAME} is still running in the tray`,
     body: kernelOwned
@@ -175,16 +220,17 @@ export function closeNotice({ kernelOwned }) {
   };
 }
 
-export function trayMenuModel(statusViewResult, { slackVisible, closeToTray, launchAtLogin, canLaunchAtLogin, serverMode = false, canToggleServerMode = true, kernelOwned = false }) {
+export function trayMenuModel(statusViewResult, { slackVisible, closeToTray, launchAtLogin, canLaunchAtLogin, serverMode = false, canToggleServerMode = true, kernelOwned = false, platform = 'win32', update = null }) {
   return [
     { id: 'status', label: statusViewResult.menuStatus, enabled: false },
+    ...(update ? [{ id: 'open-update', label: `Version ${update.version} available: open the download page` }] : []),
     { type: 'separator' },
     { id: 'show', label: 'Show window' },
     { id: 'reload', label: 'Reload views' },
     { id: 'open-logs', label: 'Open logs folder' },
     { id: 'run-setup', label: 'Run setup wizard' },
     { type: 'separator' },
-    { id: 'toggle-slack', label: `Show Slack pane (${SHORTCUT_LABELS['toggle-slack']})`, type: 'checkbox', checked: slackVisible },
+    { id: 'toggle-slack', label: `Show Slack pane (${shortcutLabels(platform)['toggle-slack']})`, type: 'checkbox', checked: slackVisible },
     { id: 'toggle-close-to-tray', label: 'Close button hides to tray', type: 'checkbox', checked: closeToTray },
     { id: 'toggle-launch-at-login', label: 'Run at startup', type: 'checkbox', checked: launchAtLogin, enabled: canLaunchAtLogin },
     { id: 'toggle-server-mode', label: 'Server mode (LAN access)', type: 'checkbox', checked: serverMode, enabled: canToggleServerMode },

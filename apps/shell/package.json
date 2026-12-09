@@ -1,7 +1,7 @@
 {
   "name": "glmps-shell",
   "productName": "GLMPS 2.0",
-  "version": "2.1.2",
+  "version": "2.3.4",
   "private": true,
   "description": "GLMPS desktop shell: the dashboard and Slack side by side in one window.",
   "license": "MIT",
@@ -13,6 +13,7 @@
     "icons": "node scripts/render-icons.mjs",
     "dist": "npm run stage-kernel && electron-builder --win nsis",
     "dist:dir": "npm run stage-kernel && electron-builder --win --dir",
+    "dist:mac": "npm run stage-kernel && electron-builder --mac",
     "stage-kernel": "node scripts/stage-kernel.mjs"
   },
   "devDependencies": {
@@ -29,6 +30,15 @@
       { "from": "assets", "to": ".", "filter": ["*.ico"] }
     ],
     "win": { "target": [{ "target": "nsis", "arch": ["x64"] }], "icon": "build/icon.ico" },
+    "mac": {
+      "target": [{ "target": "dmg", "arch": ["arm64"] }, { "target": "zip", "arch": ["arm64"] }],
+      "icon": "build/icon.icns",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "notarize": false,
+      "extraResources": [{ "from": "assets", "to": ".", "filter": ["icon.png", "*Template.png", "*Template@2x.png"] }]
+    },
     "nsis": {
       "include": "build/installer.nsh",
       "license": "../../LICENSE",

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { homeStateDir as kernelHomeStateDir } from '../../../server/lib/state-dir.js';
 import { DEFAULT_KERNEL_URL, resolveKernelUrl, resolveLogsDir, resolveStateDir, resolveWorktreesDir, resolveServiceName, shouldRunLaunches } from '../src/lib/endpoints.js';
 
 test('the default kernel URL is the live kernel on loopback 8123', () => {
@@ -35,7 +36,7 @@ const GLMPS2_PRESENT = (p) => p === path.join('C:/u', '.glmps2');
 test('logs folder follows GLMPS_STATE_DIR, then settings.stateDir, then the live state folder', () => {
   assert.equal(resolveLogsDir({ env: { GLMPS_STATE_DIR: 'D:/s' }, settings: {}, homedir: 'C:/u' }), path.join('D:/s', 'logs'));
   assert.equal(resolveLogsDir({ env: {}, settings: { stateDir: 'E:/t' }, homedir: 'C:/u' }), path.join('E:/t', 'logs'));
-  assert.equal(resolveLogsDir({ env: {}, settings: {}, homedir: 'C:/u', exists: ABSENT }), path.join('C:/u', '.glmps', 'logs'));
+  assert.equal(resolveLogsDir({ env: {}, settings: {}, homedir: 'C:/u', exists: ABSENT }), path.join('C:/u', '.glmps2', 'logs'));
   assert.equal(resolveLogsDir({ env: {}, settings: {}, homedir: 'C:/u', exists: GLMPS2_PRESENT }), path.join('C:/u', '.glmps2', 'logs'));
 });
 
@@ -44,7 +45,7 @@ test('card glmps-2-0-144: empty settings never point at the pre-cutover shadow f
     assert.doesNotMatch(resolveStateDir({ env: {}, settings: {}, homedir: 'C:/u', exists }), /glmps-2/);
   }
   assert.doesNotMatch(resolveKernelUrl({ env: {}, settings: {} }).url, /8124/);
-  assert.equal(resolveStateDir({ env: {}, settings: {}, homedir: 'C:/u', exists: () => { throw new Error('EACCES'); } }), path.join('C:/u', '.glmps'), 'a failed check reads as absent');
+  assert.equal(resolveStateDir({ env: {}, settings: {}, homedir: 'C:/u', exists: () => { throw new Error('EACCES'); } }), path.join('C:/u', '.glmps2'), 'a failed check reads as absent');
 });
 
 // the same formula, without the trailing 'logs' segment -
@@ -101,6 +102,7 @@ test('L4: a kernel URL with a username or password is refused, the default is us
 test('card glmps-2-0-144: on a real disk the default follows the cutover rename', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'shell-home-'));
   try {
+    assert.equal(resolveStateDir({ env: {}, settings: {}, homedir: home }), path.join(home, '.glmps2'), 'a fresh home starts on the current name');
     fs.mkdirSync(path.join(home, '.glmps'));
     assert.equal(resolveStateDir({ env: {}, settings: {}, homedir: home }), path.join(home, '.glmps'));
     fs.renameSync(path.join(home, '.glmps'), path.join(home, '.glmps2'));
@@ -108,4 +110,18 @@ test('card glmps-2-0-144: on a real disk the default follows the cutover rename'
     assert.equal(resolveStateDir({ env: {}, settings: {}, homedir: home }), path.join(home, '.glmps2'));
     assert.equal(resolveLogsDir({ env: {}, settings: {}, homedir: home }), path.join(home, '.glmps2', 'logs'));
   } finally { fs.rmSync(home, { recursive: true, force: true }); }
+});
+
+test('card glmps-2-0-272: the desktop app and the kernel pick the same home folder in every case', () => {
+  const home = 'C:/u';
+  const next = path.join(home, '.glmps2');
+  const legacy = path.join(home, '.glmps');
+  const cases = { neither: [], 'legacy only': [legacy], both: [next, legacy], 'current only': [next] };
+  const want = { neither: next, 'legacy only': legacy, both: next, 'current only': next };
+  for (const [name, present] of Object.entries(cases)) {
+    const exists = (p) => present.includes(p);
+    const shell = resolveStateDir({ env: {}, settings: {}, homedir: home, exists });
+    assert.equal(shell, want[name], `shell, ${name}`);
+    assert.equal(kernelHomeStateDir(home, exists), shell, `kernel agrees, ${name}`);
+  }
 });

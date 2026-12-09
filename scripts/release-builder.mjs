@@ -62,7 +62,7 @@ export const MIRROR_TEST_SKIPS = [
   { file: 'server/test/plugin-node-floor.test.js', test: 'CI keeps a single Windows leg (on node 24), excluding windows for the other two versions', reason: NO_CI },
   { file: 'server/test/plugin-node-floor.test.js', test: 'CI runs the Windows leg only on workflow_dispatch and cancels superseded runs', reason: NO_CI },
   { file: 'server/test/plugin-node-floor.test.js', test: 'no workflow runs per PR or per push: nightly schedule and workflow_dispatch only', reason: NO_CI },
-  { file: 'server/test/state-dir.test.js', test: 'resolution order: GLMPS_STATE_DIR > GLMPS_STATE_DIR > ~/.glmps2 (if present) > ~/.' + 'glmps', reason: NO_LEGACY },
+  { file: 'server/test/state-dir.test.js', test: 'resolution order: GLMPS_STATE_DIR > GLMPS_STATE_DIR > the home default', reason: NO_LEGACY },
   { file: 'server/test/state-dir.test.js', test: 'getPaths honours GLMPS_STATE_DIR ahead of GLMPS_STATE_DIR', reason: NO_LEGACY },
   { file: 'server/test/state-dir-seam.test.js', test: 'the seam itself still names the old folder, so the scan is not vacuous', reason: NO_LEGACY },
   { file: 'server/test/prod-checkout.test.js', test: 'CLI exits 0 on a clean checkout', reason: NO_SERVICE },
@@ -75,6 +75,7 @@ export const MIRROR_TEST_SKIPS = [
   { file: 'server/test/release-scripts.test.js', test: '${target}: LICENSE and THIRD_PARTY_NOTICES.md ship', reason: NO_EXCEPTIONS },
   { file: 'server/test/release-scripts.test.js', test: 'the kernel and tap package.json omit the service npm scripts, and the manifest records them', reason: NO_EXCEPTIONS },
   { file: 'server/test/fixed-sleep-ratchet.test.js', test: 'no test file adds a fixed sleep beyond its baseline', reason: 'its baseline counts test files the mirror drops' },
+  { file: 'server/test/platform-register.test.js', test: 'the committed register matches the real tree', reason: 'the register is docs/platform-register.json, under docs/, which the mirror does not ship' },
 ];
 
 // Allowlist profiles. include: repo paths (file or dir prefix) a target may

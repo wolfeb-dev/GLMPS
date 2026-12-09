@@ -7,7 +7,7 @@ import path from 'node:path';
 import url from 'node:url';
 import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
-import { getPaths, ensureStateDirs, graphPathFor, isTestProcess, claudeProjectDirName, configFileFor } from './lib/paths.js';
+import { getPaths, ensureStateDirs, graphPathFor, isTestProcess, claudeProjectDirName, configFileFor, appDataDirs } from './lib/paths.js';
 import { computeGraphStatus, selectRebuildTargets } from './lib/observability/graph-status.js';
 import { computeWikiStatus, wikiRebuildArgs } from './lib/observability/wiki-status.js';
 import { createGraphFingerprintReader } from './lib/observability/graph-fingerprint.js';
@@ -109,7 +109,7 @@ import * as mergeExec from './lib/orchestration/merge-exec.js';
 import { createMergeQueueDriver } from './lib/orchestration/merge-queue-driver.js';
 import { relevantFilesFor, deferredRefsFor } from './lib/orchestration/ticket-enrich.js';
 import * as runnerStore from './lib/orchestration/runner-store.js';
-import { resolveEditor, editorCommand, installedEditors, companionInstalled, defaultProgramFiles, quoteCommand } from './lib/orchestration/editor-detect.js';
+import { resolveEditor, editorCommand, installedEditors, companionInstalled, defaultProgramFiles, defaultPathDirs, quoteCommand } from './lib/orchestration/editor-detect.js';
 import { loadRoutingLog, appendRoutingLog, mergeRoutingLedger } from './lib/orchestration/routing-log.js';
 import { detectConcurrentWriters, DEFAULT_STALE_MS } from './lib/orchestration/concurrent-writers.js';
 import * as memoryScan from './lib/governance/memory-scan.js';
@@ -153,6 +153,7 @@ import { createSlackWeb } from './lib/scut/slack-web.js';
 import { createSocketMode } from './lib/scut/socket-mode.js';
 import { createEngine as createScutEngine, makeBobToggleHandler as makeScutBobToggle } from './lib/scut/engine.js';
 import { makeGuard as makeScutGuard } from './lib/scut/guard.js';
+import { createReleasesChannel, releasesStatusText } from './lib/scut/releases-channel.js';
 import { makeApprovals as makeScutApprovals, approvalsConfig as scutApprovalsConfig, readLog as scutApprovalsLog, finishedRunNotes as scutFinishedRunNotes } from './lib/scut/approvals.js';
 import { autoDeployDue, deployActionFor, mergeIsLive } from './lib/orchestration/auto-deploy.js';
 import { createLiveNoticeLoop, createLiveNoticeGit, gitFailureText, LIVE_NOTICE_LOOP } from './lib/orchestration/live-notice-loop.js';
@@ -214,7 +215,7 @@ import {
 import { otelToEvents, groupBySession } from './lib/observability/otel-bridge.js';
 import { summarizeAlerts } from './lib/observability/alerts.js';
 import { groupAlerts, morningDigest } from './lib/observability/alert-groups.js';
-import { TARGET_IDS, TARGET_LABELS, IDE_TARGETS, liveIdeTargets, companionFileName, resolveTarget, launchTargetFor, seededCommand, resumedCommand, resumeCommand, nativeTerminalRecipe, companionRecord, companionRequestsFile, staleCompanionRequests } from './lib/orchestration/editor-targets.js';
+import { TARGET_IDS, TARGET_LABELS, IDE_TARGETS, ideProcessProbe, companionFileName, resolveTarget, launchTargetFor, seededCommand, resumedCommand, resumeCommand, nativeTerminalRecipe, companionRecord, companionRequestsFile, staleCompanionRequests } from './lib/orchestration/editor-targets.js';
 import { guardedSpawn, shellSafePath, shellSafePathSyntax, shellArg } from './lib/orchestration/guarded-spawn.js';
 import { createLaunchBroker, LAUNCH_ORIGINS, launchQueueStaleness } from './lib/orchestration/launch-broker.js';
 import { buildPersonality, openOnlyRoots } from './lib/personality/index.js';
@@ -570,7 +571,7 @@ export function resolveIcons() {
   // same signal getPaths() itself uses.
   const testProcess = isTestProcess();
   const home = os.homedir();
-  const localAppData = process.env.LOCALAPPDATA ?? path.join(home, 'AppData', 'Local');
+  const { local: localAppData } = appDataDirs({ home });
 
   // claude-code: newest anthropic.claude-code-* in .antigravity-ide/extensions, else .vscode/extensions
   function findCCIcon() {
@@ -598,7 +599,11 @@ export function resolveIcons() {
   // antigravity: fixed path under LOCALAPPDATA
   function findAgIcon() {
     if (testProcess) return null;
-    const candidate = path.join(localAppData, 'Programs', 'Antigravity IDE', 'resources', 'app', 'out', 'vs', 'platform', 'browserOnboarding', 'static', 'antigravity.svg');
+    const tail = ['out', 'vs', 'platform', 'browserOnboarding', 'static', 'antigravity.svg'];
+    // macOS installs the app bundle under /Applications rather than in app data.
+    const candidate = process.platform === 'darwin'
+      ? path.join('/Applications', 'Antigravity.app', 'Contents', 'Resources', 'app', ...tail)
+      : path.join(localAppData, 'Programs', 'Antigravity IDE', 'resources', 'app', ...tail);
     return fs.existsSync(candidate) ? candidate : null;
   }
 
@@ -839,8 +844,16 @@ export async function startServer({
   // "Open files in" names (openTarget, not the board's session picker), else the
   // first installed. The operator's home is the parent of claudeDir because a
   // service kernel's os.homedir() is not theirs.
-  // A test process without the editorDetect seam never reads the machine's Program Files.
-  const editorProbe = () => ({ home: path.dirname(P.claudeDir), programFiles: isTestProcess({ env }) && !editorDetect ? [] : defaultProgramFiles(env), ...editorDetect });
+  // A test process without the editorDetect seam never reads the machine's
+  // Program Files, Applications or PATH. An injected probe that names no
+  // platform keeps the Windows layout it was written for.
+  const editorProbe = () => {
+    const sealed = isTestProcess({ env }) && !editorDetect;
+    return {
+      home: path.dirname(P.claudeDir), platform: editorDetect ? 'win32' : process.platform,
+      programFiles: sealed ? [] : defaultProgramFiles(env), ...(sealed ? { appDirs: [], pathDirs: [] } : { pathDirs: defaultPathDirs(env) }), ...editorDetect,
+    };
+  };
   function resolveOpenEditor() {
     if (cfg.antigravityCommand) return { command: cfg.antigravityCommand };
     return resolveEditor({ lastTarget: runnerStore.loadConfig(P.stateDir).openTarget, ...editorProbe() });
@@ -1464,8 +1477,9 @@ export async function startServer({
     runRegistered: async (o) => (scut?.runRegisteredAction ? scut.runRegisteredAction(o) : scutMissing),
     requestApproval: async (o) => (scut?.requestApproval ? scut.requestApproval(o) : scutMissing),
     mainChannel: async () => (scut?.mainChannel ? scut.mainChannel() : null),
+    releasesChannel: async () => (scut?.releasesChannel ? scut.releasesChannel() : null),
     postMain: async (channel, text) => scut?.postMain?.(channel, text),
-    requestStatus: (id) => scut?.approvalsView?.().requests.find((r) => r.id === id)?.status ?? null,
+    requestStatus: (id) => scut?.approvalStatus?.(id) ?? null,
     reportMiss,
   });
   loopRegistry.registerLoop({
@@ -3171,8 +3185,9 @@ export async function startServer({
       agAlive = liveIdes.includes('antigravity');
       return;
     }
-    execFile('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-      liveIdes = err ? [] : liveIdeTargets(stdout);
+    const probe = ideProcessProbe();
+    execFile(probe.file, probe.args, { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
+      liveIdes = err ? [] : probe.parse(stdout);
       agAlive = liveIdes.includes('antigravity');
     });
   }
@@ -4139,10 +4154,14 @@ export async function startServer({
   // `uv tool install` for a rollback, run only once no graphify launcher is
   // running. Still busy after the wait reads as a failed install, so each
   // caller's existing failure path keeps the marker and the next tick retries.
+  // --force: on 2026-12-08 a plain reinstall swapped the package, then refused
+  // to overwrite graphify.exe (exit 2) and uv removed the tool, leaving no
+  // graphify at all. A rollback must land, and the launchers it overwrites
+  // are graphify's own.
   async function uvToolInstallWhenIdle(spec) {
     const idle = await waitForGraphifyIdle();
     if (!idle.idle) return { code: 1, stdout: '', stderr: `deferred, graphify still running: ${describeGraphifyProcesses(idle.processes)}` };
-    return graphifyVersionRunCmd('uv', ['tool', 'install', spec]);
+    return graphifyVersionRunCmd('uv', ['tool', 'install', '--force', spec]);
   }
 
   // the "pending rollback" marker. Written
@@ -12222,6 +12241,7 @@ export async function startServer({
         try { return scutTicketForChannel(channelId, ticketChannelOpts); } catch { return null; }
       },
       post: (m) => scutPostAs(web, 'riker', m, getTheme()),
+      update: (m) => web.chatUpdate(m),
       runAction: (def, opts) => (def.composite ? runRestartAll(def, opts) : scutRunApprovalAction(def, opts)),
       reportMiss,
       onFinished: (run) => {
@@ -12235,6 +12255,8 @@ export async function startServer({
       },
     });
     registerProducer(() => approvals.alerts());
+    // Card glmps-2-0-259: the standing channel public releases are approved in.
+    const releasesChannel = createReleasesChannel({ stateDir: P.stateDir, web, getOperators: () => scutGetAllowedUsers(settingsOpts) });
 
     // A scut job PARKS at phase end: the agent long-polls POST /api/scut/park
     // and the poll RESPONSE is the delivery channel for the operator's next
@@ -13061,6 +13083,12 @@ export async function startServer({
       const engine = createScutEngine({
         getTheme,
         onMention: router,
+        isReleasesChannel: (channel) => Boolean(channel) && channel === releasesChannel.id(),
+        onReleasesMessage: (ctx) => scutPostAs(web, 'riker', {
+          channel: ctx.channel,
+          thread_ts: ctx.thread_ts,
+          text: releasesStatusText({ state: publicRelease.view(), requestStatus: approvals.statusOf, now: Date.now() }),
+        }, getTheme()),
         onBobToggle: makeScutBobToggle({
           web,
           settings: { getBobMode: () => scutGetBobMode(settingsOpts), setBobMode: (v) => scutSetBobMode(v, settingsOpts) },
@@ -13146,6 +13174,7 @@ export async function startServer({
       sm = createSocketMode({
         web: appWeb,
         onEvent: engine.onEvent,
+        onInteraction: engine.onInteraction,
         log: (m) => console.warn('SCUT: ' + m),
         // A dead inbound socket is invisible otherwise: outbound is plain HTTP
         // and keeps working, so the operator still gets "finished" pings while
@@ -13448,8 +13477,10 @@ export async function startServer({
       runRegisteredAction: approvals.runRegistered,
       // Card glmps-2-0-252: the public-release request and its failures post in the main channel.
       mainChannel: () => rollupChannel(),
+      releasesChannel: () => releasesChannel.ensure(),
       postMain: (channel, text) => scutPostAs(web, 'riker', { channel, text }, getTheme()),
       approvalsView: approvals.view,
+      approvalStatus: approvals.statusOf,
       approvalMessage: approvals.onMessage,
       approvalsSettled: approvals.settled,
       parkWake: scutParkWake,

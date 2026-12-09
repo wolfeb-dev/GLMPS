@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { getPaths, ensureStateDirs, isTestProcess, noRealAdapterDataDir, claudeProjectDirName, configFileFor } from '../lib/paths.js';
+import { getPaths, ensureStateDirs, isTestProcess, noRealAdapterDataDir, claudeProjectDirName, configFileFor, appDataDirs } from '../lib/paths.js';
 import { homeStateDir } from '../lib/state-dir.js';
 
 const tmpDirs = [];
@@ -368,4 +368,22 @@ test('GROK_HOME and PI_CODING_AGENT_DIR feed grokDir and piDir; GLMPS_* override
   assert.equal(getPaths({ GROK_HOME: '/g/home', GLMPS_GROK_DIR: '/mc/g' }).grokDir, '/mc/g');
   assert.equal(getPaths({ PI_CODING_AGENT_DIR: '/p/agent' }).piDir, '/p/agent');
   assert.equal(getPaths({ PI_CODING_AGENT_DIR: '/p/agent', GLMPS_PI_DIR: '/mc/p' }).piDir, '/mc/p');
+});
+
+// Card glmps-2-0-266: per-OS app data roots (Windows APPDATA/LOCALAPPDATA,
+// macOS Application Support, Linux XDG) instead of an AppData fallback everywhere.
+test('appDataDirs: win32 keeps APPDATA/LOCALAPPDATA and their home fallbacks', () => {
+  const home = 'C:/Users/u';
+  assert.deepEqual(appDataDirs({ platform: 'win32', env: { APPDATA: 'R', LOCALAPPDATA: 'L' }, home }), { roaming: 'R', local: 'L' });
+  assert.deepEqual(appDataDirs({ platform: 'win32', env: {}, home }), { roaming: path.join(home, 'AppData', 'Roaming'), local: path.join(home, 'AppData', 'Local') });
+});
+
+test('appDataDirs: darwin uses ~/Library/Application Support for both and ignores a stray APPDATA', () => {
+  const lib = path.join('/Users/u', 'Library', 'Application Support');
+  assert.deepEqual(appDataDirs({ platform: 'darwin', env: { APPDATA: 'R' }, home: '/Users/u' }), { roaming: lib, local: lib });
+});
+
+test('appDataDirs: linux uses the XDG config and data homes', () => {
+  assert.deepEqual(appDataDirs({ platform: 'linux', env: {}, home: '/home/u' }), { roaming: path.join('/home/u', '.config'), local: path.join('/home/u', '.local', 'share') });
+  assert.deepEqual(appDataDirs({ platform: 'linux', env: { XDG_CONFIG_HOME: '/c', XDG_DATA_HOME: '/d' }, home: '/home/u' }), { roaming: '/c', local: '/d' });
 });

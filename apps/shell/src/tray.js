@@ -1,12 +1,13 @@
 // apps/shell/src/tray.js
-// The notification-area icon and menu. Labels and order come from
+// The notification-area icon (the menu-bar icon on macOS) and menu. Labels and order come from
 // trayMenuModel (pure, tested); this file maps ids to handlers.
 import { Tray, Menu } from 'electron';
 import path from 'node:path';
 import { trayMenuModel } from './lib/status-format.js';
+import { trayIconFile } from './lib/platform-shell.js';
 
-export function createTray({ assetsDir, handlers, toggles }) {
-  const icon = (name) => path.join(assetsDir, `${name}.ico`);
+export function createTray({ assetsDir, handlers, toggles, platform = process.platform }) {
+  const icon = (name) => path.join(assetsDir, trayIconFile(name, platform));
   let view = { menuStatus: 'Checking the kernel', tooltip: 'GLMPS 2.0: checking the kernel', trayIcon: 'tray-down' };
   const tray = new Tray(icon(view.trayIcon));
   const build = () => tray.setContextMenu(Menu.buildFromTemplate(

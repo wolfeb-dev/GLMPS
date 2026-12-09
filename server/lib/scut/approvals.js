@@ -34,6 +34,7 @@ export const REFUSAL_TEXT = {
   'already-pending': 'this thread already has a pending request',
   'post-failed': 'the request could not be posted to Slack',
   'bad-bind': 'the request names no valid version and commit to approve',
+  'no-button': 'that action is approved by its phrase, not a button',
 };
 
 // A request may be bound to one release (card glmps-2-0-253), so the action can
@@ -119,6 +120,7 @@ export const DEFAULT_ACTIONS = {
     timeoutMinutes: 75,
     requestTtlMinutes: 24 * 60,
     resultFile: 'public-release/publish-result.json',
+    buttonApproval: true,
     agentMayRun: false,
   },
 };
@@ -158,6 +160,8 @@ export function normalizeRegistry(actions = {}) {
       repoDir: typeof def.repoDir === 'string' && def.repoDir ? def.repoDir : null,
       composite: typeof def.composite === 'string' && def.composite ? def.composite : null,
       restartOnlyIfHeadMoved: def.restartOnlyIfHeadMoved === true,
+      // Card glmps-2-0-259: the request carries an Approve button the operator taps.
+      buttonApproval: def.buttonApproval === true,
       requestTtlMs: Number(def.requestTtlMinutes) > 0 ? Number(def.requestTtlMinutes) * 60_000 : REQUEST_TTL_MS,
       // Relative to the state dir: the task writes { ok, reason } there for the outcome post.
       resultFile: relativeFile(def.resultFile),
@@ -167,14 +171,28 @@ export function normalizeRegistry(actions = {}) {
   return { registry, errors };
 }
 
-function normalizeText(s) {
-  return String(s ?? '').replace(/<@[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+// Trailing punctuation is dropped (card glmps-2-0-253): a phone keyboard adds a
+// final period, and the operator's replies were refused for it.
+// The strip is a loop, not /[...]+$/: that regex backtracks quadratically on a
+// long run that does not end the text (batched review glmps-2-0-261).
+const TRAILING = new Set([' ', '.', '!', '?', ',', ';', ':']);
+export function normalizeText(s) {
+  const t = String(s ?? '').replace(/<@[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  let end = t.length;
+  while (end > 0 && TRAILING.has(t[end - 1])) end--;
+  return t.slice(0, end).trim().toLowerCase();
 }
+
+// Every channel message is matched, and the mention regex is still quadratic on
+// a long unterminated run, so text far longer than the phrase is refused unread.
+const MATCH_SLACK_CHARS = 512;
 
 /** An empty or missing phrase matches nothing, so an unset phrase disables approvals. */
 export function phraseMatches(text, phrase) {
   const want = normalizeText(phrase);
-  return want.length > 0 && normalizeText(text) === want;
+  if (!want.length) return false;
+  const raw = String(text ?? '');
+  return raw.length <= want.length + MATCH_SLACK_CHARS && normalizeText(raw) === want;
 }
 
 const LOG_NAME = 'approvals.jsonl';
@@ -264,10 +282,14 @@ export function decideApproval({ msg, phrase, allowedUsers = [], registry = {}, 
   const request = latestInThread(requests, msg);
   const pendingHere = request && requestStatus(request, now) === 'pending';
   if (!matches && !(pendingHere && isOperator)) return { attempt: false };
+  // A channel with its own door (the releases channel) answers a non-phrase reply itself.
+  if (!matches && msg.ownDoor === true) return { attempt: false };
   const refuse = (reason) => ({ attempt: true, consume: matches, ok: false, reason, request: request ?? null });
   if (fromBot) return refuse('bot-sender');
   if (!isOperator) return refuse('not-operator');
-  if (!matches) return refuse('phrase-mismatch');
+  // A ticket's thread is also its conversation, so a non-phrase reply there
+  // goes on to the ticket. A ticketless thread holds only the request.
+  if (!matches) return { ...refuse('phrase-mismatch'), consume: !request.ticketId };
   if (!request) return refuse('no-request');
   const def = registry[request.action];
   if (!def) return refuse('unknown-action');
@@ -287,10 +309,24 @@ function ttlLabel(ms) {
 export function requestText(def, expiresAt, { ttlMs = REQUEST_TTL_MS, detail = '' } = {}) {
   const until = formatTime(expiresAt, { date: ttlMs > 12 * 3_600_000 });
   const more = String(detail ?? '').trim();
+  const how = def.buttonApproval
+    ? `To run it, tap Approve before ${until} (${ttlLabel(ttlMs)}), or reply in this thread with the approval phrase. `
+    : `To run it, reply in this thread with the approval phrase before ${until} (${ttlLabel(ttlMs)}). `;
   return `:lock: approval requested: \`${def.name}\` - ${def.description}.\n` +
     (more ? `${more}\n` : '') +
-    `To run it, reply in this thread with the approval phrase before ${until} (${ttlLabel(ttlMs)}). ` +
-    'It runs once; nothing in your reply is executed.';
+    how + 'It runs once; nothing in your reply is executed.';
+}
+
+// Slack caps a section's text at 3000 characters; the full text still rides in `text`.
+const SECTION_MAX = 2900;
+const section = (text) => ({ type: 'section', text: { type: 'mrkdwn', text: text.length > SECTION_MAX ? `${text.slice(0, SECTION_MAX)}...` : text } });
+
+/** The request post's blocks: its text and one Approve button whose value is only the request id. */
+export function approveBlocks(text, requestId) {
+  return [
+    section(text),
+    { type: 'actions', elements: [{ type: 'button', action_id: 'approve', style: 'primary', text: { type: 'plain_text', text: 'Approve' }, value: requestId }] },
+  ];
 }
 
 export function outcomeText(def, result) {
@@ -360,18 +396,19 @@ export function approvalAlerts(entries, now) {
  * @param {(msg:{channel:string, thread_ts?:string, text:string}) => Promise<{ts?:string}|any>} deps.post
  * @param {(def:object, opts:{startedTs:number, resume:boolean}) => Promise<object>} deps.runAction
  * @param {(key:string, reason:string) => any} [deps.reportMiss]
- * @param {(run:{ticketId:string|null, posted:boolean, ok:boolean, text:string}) => any} [deps.onFinished]
+ * @param {(run:{requestId:string, ticketId:string|null, posted:boolean, ok:boolean, text:string}) => any} [deps.onFinished]
  */
-export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomByTicket, ticketForChannel = () => null, post, runAction, reportMiss = () => {}, onFinished = () => {}, now = Date.now }) {
+export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomByTicket, ticketForChannel = () => null, post, update = async () => null, runAction, reportMiss = () => {}, onFinished = () => {}, now = Date.now }) {
   const inFlight = new Map(); // request id -> run promise
   const asking = new Set(); // threads with a request being posted
+  const tapRefusals = new Set(); // request:user:reason already answered, so taps cannot flood a thread
   const log = (entry) => appendLog(stateDir, { ts: now(), ...entry });
-  const say = (where, text) => Promise.resolve()
-    .then(() => post({ channel: where.channel, thread_ts: where.thread_ts, text }))
+  const say = (where, text, blocks) => Promise.resolve()
+    .then(() => post({ channel: where.channel, thread_ts: where.thread_ts, text, ...(blocks ? { blocks } : {}) }))
     .then((r) => r ?? {})
     .catch((e) => { reportMiss('approvals-post', `${e?.message ?? e}`); return null; });
-  const finished = (ticketId, posted, def, result) => {
-    try { onFinished({ ticketId: ticketId ?? null, posted, ok: !!result.ok, text: outcomeText(def, result), action: def.name, result }); }
+  const finished = (requestId, ticketId, posted, def, result) => {
+    try { onFinished({ requestId, ticketId: ticketId ?? null, posted, ok: !!result.ok, text: outcomeText(def, result), action: def.name, result }); }
     catch (e) { reportMiss('approvals-finished', `${e?.message ?? e}`); }
   };
 
@@ -398,10 +435,11 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
     const ttlMs = registry[name].requestTtlMs ?? REQUEST_TTL_MS;
     const expiresAt = t + ttlMs;
     asking.add(lock);
-    let posted;
-    try { posted = await say(room, requestText(registry[name], expiresAt, { ttlMs, detail })); } finally { asking.delete(lock); }
-    if (!posted) return refuse('post-failed');
     const id = `apr-${t.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const text = requestText(registry[name], expiresAt, { ttlMs, detail });
+    let posted;
+    try { posted = await say(room, text, registry[name].buttonApproval ? approveBlocks(text, id) : undefined); } finally { asking.delete(lock); }
+    if (!posted) return refuse('post-failed');
     const thread_ts = room.thread_ts ?? posted.ts ?? null;
     log({ type: 'request', id, action: name, ticketId: ticket, channel: room.channel, thread_ts, expiresAt, ...bound });
     return { ok: true, id, expiresAt, thread_ts };
@@ -423,7 +461,7 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
       .then(async (result) => {
         log({ type: 'run-finished', id: req.id, action: def.name, ticketId: req.ticketId, result });
         const posted = where.channel ? !!(await say(where, outcomeText(def, result))) : false;
-        finished(req.ticketId, posted, def, result);
+        finished(req.id, req.ticketId, posted, def, result);
       })
       .finally(() => inFlight.delete(req.id));
     inFlight.set(req.id, run);
@@ -443,16 +481,62 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
     const where = { channel: msg.channel, thread_ts: msg.thread_ts };
     if (!decision.ok) {
       log({ type: 'refused', stage: 'approval', reason: decision.reason, id: req?.id ?? null, action: req?.action ?? null, ticketId: req?.ticketId ?? null, user: msg.user ?? null, channel: msg.channel, thread_ts: msg.thread_ts });
-      if (decision.reason !== 'phrase-mismatch' && !msg.fromBot) await say(where, `approval refused: ${REFUSAL_TEXT[decision.reason]}.`);
+      if (decision.reason === 'phrase-mismatch') {
+        if (decision.consume) await say(where, `${REFUSAL_TEXT['phrase-mismatch']}; the request is still open until ${formatTime(req.expiresAt, { date: true })}. Reply with the phrase alone to run it.`);
+      } else if (!msg.fromBot) await say(where, `approval refused: ${REFUSAL_TEXT[decision.reason]}.`);
       return decision.consume;
     }
     // Marked used before anything async, so a second phrase in flight is
     // already 'already-used' when it is decided.
-    log({ type: 'approved', id: req.id, action: req.action, ticketId: req.ticketId, user: msg.user });
+    log({ type: 'approved', id: req.id, action: req.action, ticketId: req.ticketId, user: msg.user, via: 'phrase' });
     log({ type: 'run-started', id: req.id, action: req.action, ticketId: req.ticketId });
     await say(where, `approved: running \`${req.action}\` now. The outcome posts here.`);
     execute(req, decision.def, { startedTs: t, resume: false });
     return true;
+  }
+
+  /**
+   * A tap on a request's Approve button (card glmps-2-0-259). The button's value
+   * names the request; the tapper's Slack id is the whole credential, checked
+   * like the phrase path's sender. Returns { ok, reason? }.
+   */
+  async function onAction({ user, channel, message_ts, actionId, value, message = null } = {}) {
+    const { registry } = getConfig();
+    const t = now();
+    const requests = foldRequests(readLog(stateDir));
+    const req = actionId === 'approve' ? requests.get(String(value ?? '')) : null;
+    const where = req ? { channel: req.channel, thread_ts: req.thread_ts } : null;
+    const refuse = async (reason) => {
+      log({ type: 'refused', stage: 'approval', reason, via: 'button', id: req?.id ?? null, action: req?.action ?? null, ticketId: req?.ticketId ?? null, user: user ?? null, channel: channel ?? null, thread_ts: message_ts ?? null });
+      const key = `${req?.id}:${user}:${reason}`;
+      if (where && !tapRefusals.has(key)) {
+        if (tapRefusals.size >= 500) tapRefusals.clear();
+        tapRefusals.add(key);
+        await say(where, `approval refused: ${REFUSAL_TEXT[reason]}.`);
+      }
+      return { ok: false, reason };
+    };
+    if (!req || req.channel !== channel) return refuse('no-request');
+    if (!user || !getAllowedUsers().includes(user)) return refuse('not-operator');
+    const def = registry[req.action];
+    if (!def) return refuse('unknown-action');
+    if (!def.buttonApproval) return refuse('no-button');
+    const status = requestStatus(req, t);
+    if (status === 'used') return refuse('already-used');
+    if (status === 'expired') return refuse('expired');
+    const busy = actionBusy(requests, def, t, registry);
+    if (busy) return refuse(busy);
+    log({ type: 'approved', id: req.id, action: req.action, ticketId: req.ticketId, user, via: 'button' });
+    log({ type: 'run-started', id: req.id, action: req.action, ticketId: req.ticketId });
+    const done = `:white_check_mark: Approved by <@${user}> at ${formatTime(t)}; running \`${req.action}\`. The outcome posts in this thread.`;
+    // Only the button goes: the record of what was approved stays (card glmps-2-0-260).
+    const kept = Array.isArray(message?.blocks) ? message.blocks.filter((b) => b?.type !== 'actions') : [];
+    const text = message?.text ? `${message.text}\n${done}` : done;
+    try { await update({ channel: req.channel, ts: req.thread_ts, text, blocks: [...kept, section(done)] }); }
+    catch (e) { reportMiss('approvals-update', `${e?.message ?? e}`); }
+    await say(where, `approved: running \`${req.action}\` now. The outcome posts here.`);
+    execute(req, def, { startedTs: t, resume: false });
+    return { ok: true };
   }
 
   /**
@@ -496,7 +580,7 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
         const result = { ok: false, exitCode: null, error: 'action no longer registered', health: null };
         log({ type: 'run-finished', id: r.id, action: r.action, ticketId: r.ticketId, result });
         clearMaintenance(stateDir, r.id);
-        finished(r.ticketId, false, { name: r.action }, result);
+        finished(r.id, r.ticketId, false, { name: r.action }, result);
         continue;
       }
       if (t - r.run.startedTs > def.timeoutMs * 2) {
@@ -504,12 +588,18 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
         log({ type: 'run-finished', id: r.id, action: r.action, ticketId: r.ticketId, result });
         // A Restart run ended here never reaches its own finally (restart-all.js).
         clearMaintenance(stateDir, r.id);
-        finished(r.ticketId, false, def, result);
+        finished(r.id, r.ticketId, false, def, result);
         continue;
       }
       out.push(execute(r, def, { startedTs: r.run.startedTs, resume: true }));
     }
     return Promise.all(out);
+  }
+
+  /** A request's status from the whole log; view() holds only the last 50. */
+  function statusOf(id) {
+    const r = foldRequests(readLog(stateDir)).get(id);
+    return r ? requestStatus(r, now()) : null;
   }
 
   function view() {
@@ -519,5 +609,5 @@ export function makeApprovals({ stateDir, getConfig, getAllowedUsers, findRoomBy
     return { requests: requests.slice(-50), log: entries.slice(-100) };
   }
 
-  return { request, runRegistered, onMessage, resume, view, alerts: () => approvalAlerts(readLog(stateDir), now()), settled: () => Promise.all([...inFlight.values()]) };
+  return { request, runRegistered, onMessage, onAction, resume, view, statusOf, alerts: () => approvalAlerts(readLog(stateDir), now()), settled: () => Promise.all([...inFlight.values()]) };
 }

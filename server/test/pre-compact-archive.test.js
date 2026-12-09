@@ -169,10 +169,17 @@ test('resolveArchiveRoot honors GLMPS_TRANSCRIPT_ARCHIVE_DIR override', () => {
 
 // The home dir is injected: the real one may or may not hold ~/.glmps2, and
 // the default follows whichever folder exists.
-test('resolveArchiveRoot defaults under the legacy state folder when ~/.glmps2 is absent', () => {
+test('resolveArchiveRoot defaults under the legacy state folder when it is the only one present', () => {
   const home = tmp();
+  fs.mkdirSync(path.join(home, '.glmps'));
   const root = resolveArchiveRoot({}, { home });
   assert.equal(root, path.join(home, '.glmps', 'transcript-archive'));
+});
+
+test('resolveArchiveRoot defaults under ~/.glmps2 on a fresh home (card glmps-2-0-272)', () => {
+  const home = tmp();
+  const root = resolveArchiveRoot({}, { home });
+  assert.equal(root, path.join(home, '.glmps2', 'transcript-archive'));
 });
 
 test('resolveArchiveRoot defaults under ~/.glmps2 once it exists', () => {

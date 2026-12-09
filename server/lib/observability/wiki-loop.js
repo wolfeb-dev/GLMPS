@@ -15,6 +15,7 @@ import { getPaths } from '../paths.js';
 import { wikiPaths, readCurrentWiki, publishWikiBuild, pruneWikiBuilds, buildIdFor, writeJsonAtomic } from './wiki-publish.js';
 import { CeilingError } from '../loops/registry.js';
 import { graphFingerprint } from './graph-fingerprint.js';
+import { killProcessTree, treeSpawnOptions } from '../process-tree.js';
 
 export const WIKI_LOOP_NAME = 'wiki';
 export const WIKI_OBLIGATION_KIND = 'wiki.reflects-head';
@@ -71,31 +72,11 @@ export function evictRejected({ cacheFile, lastVerifyFile }) {
 // failure reason (spawnWikiBuild's fail(), below) -- console.error alone
 // left no trace beyond a log file nobody watches whether a timed-out build
 // child was actually reaped or is still running, still spending quota.
-export function defaultKillTree(child, { platform = process.platform, spawnImpl = nodeSpawn } = {}) {
-  if (platform === 'win32' && child.pid) {
-    return new Promise((resolve) => {
-      const done = (status) => {
-        // 128: the process already exited, which is the outcome we wanted
-        if (status !== 0 && status !== 128) {
-          const reason = `taskkill /T exited ${status} for pid ${child.pid}`;
-          console.error(`wiki-loop: ${reason}`);
-          resolve(reason);
-        } else resolve(null);
-      };
-      try {
-        const k = spawnImpl('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-        k.on('error', () => done(1));
-        k.on('close', done);
-      } catch { done(1); }
-    });
-  }
-  try { child.kill('SIGKILL'); }
-  catch (e) {
-    const reason = `kill failed for pid ${child.pid}: ${e.message}`;
-    console.error(`wiki-loop: ${reason}`);
+export function defaultKillTree(child, { platform = process.platform, spawnImpl = nodeSpawn, killImpl } = {}) {
+  return killProcessTree(child, { platform, spawnImpl, ...(killImpl ? { killImpl } : {}) }).then((reason) => {
+    if (reason) console.error(`wiki-loop: ${reason}`);
     return reason;
-  }
-  return null;
+  });
 }
 
 export function spawnWikiBuild({
@@ -123,7 +104,7 @@ export function spawnWikiBuild({
       reject(reason);
       return;
     }
-    const child = spawnImpl(nodePath, args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnImpl(nodePath, args, { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...treeSpawnOptions() });
     const onAbort = () => fail(signal.reason instanceof Error ? signal.reason : new Error('timeout'));
     function fail(err) {
       if (settled) return;

@@ -52,12 +52,12 @@ function hooksInstalled(readFile, file) {
 
 // Every launch target with whether it is installed and has the GLMPS companion.
 // native-terminal needs neither, so it always reads installed.
-function editorRows({ home, programFiles, exists, readdir }) {
+function editorRows({ home, programFiles, exists, readdir, platform, appDirs, pathDirs }) {
   return TARGET_IDS.map((id) => ({
     id,
     label: TARGET_LABELS[id],
-    installed: id === 'native-terminal' || safe(() => editorCommand(id, { home, programFiles, exists }) !== null, false),
-    companion: safe(() => companionInstalled(id, { home, readdir }), false),
+    installed: id === 'native-terminal' || safe(() => editorCommand(id, { home, programFiles, exists, platform, appDirs, pathDirs }) !== null, false),
+    companion: safe(() => companionInstalled(id, { home, readdir, platform }), false),
   }));
 }
 
@@ -66,7 +66,7 @@ function editorRows({ home, programFiles, exists, readdir }) {
 // home, programFiles, editorExists, readdir and runnerConfig feed the Default
 // IDE step; all are optional so a caller that does not pass them still works.
 export function buildSetupStatus({ run, latest = {}, loadCreds, exists, readFile, hooksRecordFile, profilePath, slackLive = null,
-  home = null, programFiles = [], editorExists = exists, readdir, runnerConfig = null }) {
+  home = null, programFiles = [], editorExists = exists, readdir, runnerConfig = null, platform = 'win32', appDirs, pathDirs }) {
   const results = safe(() => checkDeps(run).results, []);
   const present = (name) => results.find((r) => r.name === name)?.present === true;
   return {
@@ -83,7 +83,7 @@ export function buildSetupStatus({ run, latest = {}, loadCreds, exists, readFile
     },
     hooks: { installed: hooksInstalled(readFile, hooksRecordFile) },
     profile: { path: profilePath ?? null, exists: profilePath ? safe(() => exists(profilePath), false) : false },
-    editors: editorRows({ home, programFiles, exists: editorExists, readdir }),
+    editors: editorRows({ home, programFiles, exists: editorExists, readdir, platform, appDirs, pathDirs }),
     editorPick: { lastTarget: runnerConfig?.lastTarget ?? null, openTarget: runnerConfig?.openTarget ?? null },
   };
 }

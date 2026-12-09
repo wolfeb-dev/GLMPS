@@ -15,7 +15,9 @@
 const RE_REBUILT = /Rebuilt:\s*(\d+)\s*nodes/i;
 // 0.9.99 added the second wording for a run that saw no code-file change;
 // 0.9.102 replaced it with the third, which failed every audit of 0.9.102.
-const RE_NOOP = /No code-graph topology changes detected|No relevant changes; graphify-out left untouched|No tracked code files in change set - skipping rebuild/i;
+// By 0.9.124 the incremental line can stand alone, which failed every audit
+// from 0.9.115 to 0.9.129 on an unchanging root.
+const RE_NOOP = /No code-graph topology changes detected|No relevant changes; graphify-out left untouched|No tracked code files in change set - skipping rebuild|Incremental: none of the \d+ scanned files differ from the last build/i;
 const RE_REFUSED = /Refusing to overwrite/i;
 const RE_COUNTS = /new graph has\s*(\d+)\s*nodes but existing graph\.json has\s*(\d+)/i;
 

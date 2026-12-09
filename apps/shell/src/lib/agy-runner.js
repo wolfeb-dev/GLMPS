@@ -136,17 +136,25 @@ function defaultReadDb(convDir, conversationId) {
   } finally { db.close(); }
 }
 
-// Kill this call's own agy and its descendants, never anything by image name.
-export function defaultKillTree(child) {
+// Kill this call's own agy and its descendants, never anything by image name:
+// taskkill /T on Windows, the process group agy leads on macOS.
+// Self-contained rather than shared with platform-shell.js: the kernel bundle
+// ships this file and its imports for the vendor tab (release-builder.mjs).
+export function defaultKillTree(child, { platform = process.platform, spawnImpl = spawn, processKill = process.kill.bind(process) } = {}) {
   if (child.exitCode != null || child.signalCode != null) return;
-  if (process.platform === 'win32' && Number.isInteger(child.pid)) {
-    try {
-      const k = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      k.on('error', () => { try { child.kill(); } catch { /* already gone */ } });
-    } catch { try { child.kill(); } catch { /* already gone */ } }
+  const fallback = () => { try { child.kill(); } catch { /* already gone */ } };
+  if (!Number.isInteger(child.pid)) { try { child.kill?.('SIGTERM'); } catch { /* already gone */ } return; }
+  if (platform === 'win32') {
+    try { spawnImpl('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', fallback); } catch { fallback(); }
     return;
   }
-  try { child.kill?.('SIGTERM'); } catch { /* already gone */ }
+  try { processKill(-child.pid, 'SIGTERM'); } catch { try { child.kill('SIGTERM'); } catch { /* already gone */ } }
+}
+
+// On posix agy leads its own process group (detached), so the -pid signal
+// above reaches the tools it starts. On Windows detached would open a console.
+export function agySpawnOptions(platform) {
+  return { detached: platform !== 'win32' };
 }
 
 function isTestProcess() {
@@ -193,7 +201,7 @@ export function createAgyRunner({
       // fresh conversation: never --continue or --conversation.
       const args = ['--model', model, '--output-format', 'json', '--log-file', logFile, '-p', TOOL_GUARD + prompt];
       const run = await new Promise((resolve, reject) => {
-        const child = realSpawn('agy', args, { cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env });
+        const child = realSpawn('agy', args, { cwd, windowsHide: true, ...agySpawnOptions(process.platform), stdio: ['ignore', 'pipe', 'pipe'], env });
         let out = ''; let err = ''; let done = false; let signin = false; let timedOut = false; let watch = null;
         const finish = (fn) => { if (done) return; done = true; clearTimeout(watch); clearTimeout(limit); fn(); };
         const limit = setTimeout(() => { timedOut = true; killTree(child); }, timeoutMs);

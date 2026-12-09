@@ -2,7 +2,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import { isDirectory } from './fs-util.js';
-import { isTestProcess, noRealAdapterDataDir } from '../paths.js';
+import { isTestProcess, noRealAdapterDataDir, appDataDirs } from '../paths.js';
 import * as claudeCode from './claude-code.js';
 import * as antigravity from './antigravity.js';
 import * as geminiCli from './gemini-cli.js';
@@ -22,8 +22,7 @@ import * as droid from './droid.js';
 export const adapters = [claudeCode, antigravity, geminiCli, copilotChat, copilotCli, codexCli, hermes, agyCli, cline, opencode, openclaw, cursorCli, grok, pi, droid];
 
 const HOME = os.homedir();
-const appData = process.env.APPDATA ?? path.join(HOME, 'AppData', 'Roaming');
-const localAppData = process.env.LOCALAPPDATA ?? path.join(HOME, 'AppData', 'Local');
+const { roaming: appData, local: localAppData } = appDataDirs({ home: HOME });
 // Phase K final review (minors wave): these five entries derived their
 // dataDirs from os.homedir() directly at import time, bypassing getPaths()'s
 // own test-process redirect entirely - a test process with no override

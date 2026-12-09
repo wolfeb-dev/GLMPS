@@ -77,6 +77,31 @@ export function liveIdeTargets(tasklistCsv) {
   return IDE_TARGETS.filter((id) => IMAGE[id].some((n) => names.has(n)));
 }
 
+// macOS app bundle names (lower case). The bundle, not the executable, names
+// the IDE: VS Code and Antigravity both run a binary called Electron.
+const BUNDLE = {
+  'vscode': ['visual studio code'], 'vscode-insiders': ['visual studio code - insiders'], 'cursor': ['cursor'],
+  'windsurf': ['windsurf'], 'antigravity': ['antigravity', 'antigravity ide'],
+};
+function liveIdeTargetsPosix(psComm) {
+  const bundles = new Set();
+  const names = new Set();
+  for (const line of String(psComm ?? '').split(/\r?\n/)) {
+    const p = line.trim();
+    if (!p) continue;
+    const app = /\/([^/]+)\.app\/Contents\//.exec(p);
+    if (app) bundles.add(app[1].toLowerCase());
+    else names.add(p.split('/').pop().toLowerCase());
+  }
+  return IDE_TARGETS.filter((id) => BUNDLE[id].some((n) => bundles.has(n)) || IMAGE[id].some((n) => names.has(n)));
+}
+
+// The process listing the IDE liveness probe runs, and how to read it.
+export function ideProcessProbe(platform = process.platform) {
+  if (platform === 'win32') return { file: 'tasklist', args: ['/FO', 'CSV', '/NH'], parse: liveIdeTargets };
+  return { file: 'ps', args: ['-A', '-o', 'comm='], parse: liveIdeTargetsPosix };
+}
+
 // Each IDE drains its own queue, or every IDE would race for one file and the
 // wrong one would open the session. antigravity keeps the original name so a
 // companion installed before this change still finds its requests.

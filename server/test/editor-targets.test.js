@@ -178,3 +178,34 @@ test('staleCompanionRequests returns only lines older than the limit, skipping j
   ]);
   assert.deepEqual(et.staleCompanionRequests({ text: '', now, maxAgeMs: 1 }), []);
 });
+
+// macOS (card glmps-2-0-266): the probe lists executable paths with ps and
+// reads the outermost .app bundle, so helper processes and Electron's own
+// binary name never decide which IDE is running.
+test('ideProcessProbe: tasklist on Windows, ps elsewhere', () => {
+  const win = et.ideProcessProbe('win32');
+  assert.equal(win.file, 'tasklist');
+  assert.deepEqual(win.args, ['/FO', 'CSV', '/NH']);
+  assert.deepEqual(win.parse('"Cursor.exe","1","c","1","2 K"'), ['cursor']);
+  const mac = et.ideProcessProbe('darwin');
+  assert.equal(mac.file, 'ps');
+  assert.deepEqual(mac.args, ['-A', '-o', 'comm=']);
+});
+
+test('darwin: live IDEs come from their app bundles in ps output', () => {
+  const out = [
+    '/sbin/launchd',
+    '/Applications/Visual Studio Code.app/Contents/MacOS/Electron',
+    '/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper (Renderer).app/Contents/MacOS/Code Helper (Renderer)',
+    '/Users/op/Applications/Cursor.app/Contents/MacOS/Cursor',
+    '/Applications/Antigravity.app/Contents/MacOS/Electron',
+    '/Applications/Notes.app/Contents/MacOS/Notes',
+  ].join('\n');
+  assert.deepEqual(et.ideProcessProbe('darwin').parse(out).sort(), ['antigravity', 'cursor', 'vscode']);
+  assert.deepEqual(et.ideProcessProbe('darwin').parse('/Applications/Visual Studio Code - Insiders.app/Contents/MacOS/Electron'), ['vscode-insiders']);
+  assert.deepEqual(et.ideProcessProbe('darwin').parse(''), []);
+});
+
+test('linux: live IDEs come from executable names in ps output', () => {
+  assert.deepEqual(et.ideProcessProbe('linux').parse('/usr/share/code/code\n/usr/bin/windsurf\nbash').sort(), ['vscode', 'windsurf']);
+});

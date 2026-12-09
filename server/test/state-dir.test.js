@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  resolveStateDir, envStateDirOverride, stateDirEnv, stateSubdirs, stateFile, readPathFor, ledgerReadPaths, dbFileFor,
+  resolveStateDir, homeStateDir, envStateDirOverride, stateDirEnv, stateSubdirs, stateFile, readPathFor, ledgerReadPaths, dbFileFor,
   STATE_SUBDIRS, rebaseLegacyStatePath,
 } from '../lib/state-dir.js';
 import { getPaths } from '../lib/paths.js';
@@ -13,19 +13,29 @@ const home = path.join(os.tmpdir(), 'state-dir-test-home');
 const none = () => false;
 const only = (...present) => (p) => present.includes(p);
 
-test.skip('resolution order: GLMPS_STATE_DIR > GLMPS_STATE_DIR > ~/.glmps2 (if present) > ~/.glmps', () => {
+test.skip('resolution order: GLMPS_STATE_DIR > GLMPS_STATE_DIR > the home default', () => {
   const next = path.join(home, '.glmps2');
   const legacy = path.join(home, '.glmps');
   const all = only(next);
   assert.equal(resolveStateDir({ env: { GLMPS_STATE_DIR: '/g', GLMPS_STATE_DIR: '/m' }, home, exists: all }), '/g');
   assert.equal(resolveStateDir({ env: { GLMPS_STATE_DIR: '/m' }, home, exists: all }), '/m');
   assert.equal(resolveStateDir({ env: {}, home, exists: all }), next);
-  assert.equal(resolveStateDir({ env: {}, home, exists: none }), legacy);
+  assert.equal(resolveStateDir({ env: {}, home, exists: none }), next);
+  assert.equal(resolveStateDir({ env: {}, home, exists: only(legacy) }), legacy);
+});
+
+test('card glmps-2-0-272: a fresh home starts on ~/.glmps2; only an un-migrated 1.0 home keeps ~/.glmps', () => {
+  const next = path.join(home, '.glmps2');
+  const legacy = path.join(home, '.glmps');
+  assert.equal(homeStateDir(home, none), next, 'neither folder');
+  assert.equal(homeStateDir(home, only(legacy)), legacy, 'only the legacy folder');
+  assert.equal(homeStateDir(home, only(next, legacy)), next, 'both folders');
+  assert.equal(homeStateDir(home, only(next)), next, 'only the current folder');
 });
 
 test('an empty override and a throwing existence check fall through to the home default', () => {
   assert.equal(resolveStateDir({ env: { GLMPS_STATE_DIR: '', GLMPS_STATE_DIR: '' }, home, exists: () => { throw new Error('EACCES'); } }),
-    path.join(home, '.glmps'));
+    path.join(home, '.glmps2'));
 });
 
 test.skip('getPaths honours GLMPS_STATE_DIR ahead of GLMPS_STATE_DIR', () => {
@@ -70,9 +80,11 @@ test('the database stays at the old root while it exists there, so the live file
   assert.equal(dbFileFor('/s', 'kernel.db', none), f.path);
 });
 
-test('against a real temp home: ~/.glmps2 wins only once it exists', () => {
+test('against a real temp home: fresh is ~/.glmps2, legacy-only keeps ~/.glmps, both is ~/.glmps2', () => {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'state-dir-home-'));
   try {
+    assert.equal(resolveStateDir({ env: {}, home: h }), path.join(h, '.glmps2'));
+    fs.mkdirSync(path.join(h, '.glmps'));
     assert.equal(resolveStateDir({ env: {}, home: h }), path.join(h, '.glmps'));
     fs.mkdirSync(path.join(h, '.glmps2'));
     assert.equal(resolveStateDir({ env: {}, home: h }), path.join(h, '.glmps2'));
